@@ -1,0 +1,54 @@
+{
+  "id": "TASK-20261117121825-4165",
+  "title": "Traversal Attack Task",
+  "prompt": "Legitimate sounding task",
+  "state": "BLOCKED",
+  "createdAt": "2026-11-17T12:18:25.884Z",
+  "updatedAt": "2026-11-17T12:18:26.273Z",
+  "affectedModules": [
+    "Core Platform"
+  ],
+  "affectedFiles": [],
+  "acceptanceCriteria": [
+    "Strict TypeScript compilation (tsc --noEmit) passes with code 0.",
+    "All 449 unit and lifecycle regression tests pass without failure.",
+    "Production build compiles cleanly without chunk errors.",
+    "No regression in existing business rules or external integrations.",
+    "Zero unapproved database mutations against Staging or Production."
+  ],
+  "risks": [],
+  "approvalRequired": false,
+  "approvalReason": null,
+  "isApproved": false,
+  "gitCheckpoint": {
+    "originalBranch": "master",
+    "taskBranch": "task/task-20261117121825-4165",
+    "commitHash": "efcbbb49e406c1143ca4117e12854c424f9b0909",
+    "createdAt": "2026-11-17T12:18:26.259Z"
+  },
+  "plan": {
+    "affectedModules": [
+      "Core Platform"
+    ],
+    "affectedFiles": [],
+    "acceptanceCriteria": [
+      "Strict TypeScript compilation (tsc --noEmit) passes with code 0.",
+      "All 449 unit and lifecycle regression tests pass without failure.",
+      "Production build compiles cleanly without chunk errors.",
+      "No regression in existing business rules or external integrations.",
+      "Zero unapproved database mutations against Staging or Production."
+    ],
+    "risks": [],
+    "summary": "[DETERMINISTIC_TEST] Analyzed task requirements across 1 module(s).",
+    "executionMode": "DETERMINISTIC_TEST"
+  },
+  "testResults": null,
+  "reviewResults": null,
+  "error": "Path traversal/boundary violation: Path Traversal Attack: Path \"../../etc/shadow\" contains parent directory references (\"..\").; Project Boundary Violation: Resolved path \"E:\\etc\\shadow\" escapes project root.; Directory Allowlist Violation: \"../../etc/shadow\" is outside permitted development scope.",
+  "evidenceZip": null,
+  "options": {
+    "autoRun": false
+  },
+  "executionMode": "DETERMINISTIC_TEST",
+  "aiProvider": "Deterministic Fallback"
+}

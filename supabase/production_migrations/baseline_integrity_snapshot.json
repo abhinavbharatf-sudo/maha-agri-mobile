@@ -1,0 +1,65 @@
+{
+  "captured_at": "2026-11-11T11:21:39.932Z",
+  "environment": "production",
+  "project_ref": "dmtetjahbxedugszztla",
+  "metrics": {
+    "job_postings": {
+      "total_count": 6,
+      "published_count": 5,
+      "jobs": [
+        {
+          "id": "b6935672-4262-43ce-bf72-b79a1bcdfa2b",
+          "title": "MAHA-AGRIDOOT",
+          "department": "MAHA-AGRI PROJECT",
+          "status": "published",
+          "fee": 248,
+          "is_trashed": false
+        },
+        {
+          "id": "9f6f07af-f09d-46e8-b176-cdd442dac631",
+          "title": "Taluka Co-ordinator",
+          "department": "MAHA-AGRI PROJECT",
+          "status": "published",
+          "fee": 348,
+          "is_trashed": false
+        },
+        {
+          "id": "fed1dfd3-bfc1-40af-8e3d-deb1d3858fed",
+          "title": "District Co-ordinator",
+          "department": "MAHA-AGRI PROJECT",
+          "status": "published",
+          "fee": 559,
+          "is_trashed": false
+        },
+        {
+          "id": "0f7edd2a-41d4-48a8-a897-0092c0b38171",
+          "title": "Sales Executive",
+          "department": "EMERGENCY HELP QR",
+          "status": "coming_soon",
+          "fee": 400,
+          "is_trashed": false
+        },
+        {
+          "id": "feb0f61f-4361-4c54-a8af-3b3e531ba809",
+          "title": "Area Sales Manager",
+          "department": "AkashDoot Drones",
+          "status": "published",
+          "fee": 0,
+          "is_trashed": false
+        },
+        {
+          "id": "18a9b78d-68c5-42d8-8319-7412f1b1ee91",
+          "title": "Sales Person",
+          "department": "MAHA-AGRI",
+          "status": "published",
+          "fee": 0,
+          "is_trashed": false
+        }
+      ]
+    },
+    "candidate_profiles_count": 0,
+    "applications_count": 0,
+    "payments_count": 0,
+    "profiles_count": 0
+  }
+}

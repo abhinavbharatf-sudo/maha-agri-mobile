@@ -120,6 +120,22 @@ export default function OTPLoginModal({ isOpen, onClose, onSuccess, title, subti
       }
 
       const cleanMobile = normalizeMobileNumber(mobile);
+
+      // Attempt Staging dummy login to establish authoritative Supabase authenticated session
+      try {
+        const { candidateSupabase } = await import('../../lib/supabase/client');
+        const { data: loginData } = await (candidateSupabase.rpc as any)('rms_staging_dummy_otp_login', {
+          p_mobile: cleanMobile,
+          p_token: token,
+        });
+        if (loginData?.email && loginData?.password) {
+          await candidateSupabase.auth.signInWithPassword({
+            email: loginData.email,
+            password: loginData.password,
+          });
+        }
+      } catch {}
+
       setVerifiedMobile(cleanMobile);
 
       console.log(`[LOCAL TEST MODE] Test OTP ${DUMMY_OTP_CODE} successfully verified for +91${cleanMobile}. Simulating WELCOME RECRUITMENT PORTAL flow.`);

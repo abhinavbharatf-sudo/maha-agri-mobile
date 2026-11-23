@@ -1,0 +1,894 @@
+{
+  "tables": {
+    "rms_interview_slots": {
+      "exists": true,
+      "sample": [
+        {
+          "id": "b0781eae-f78c-4643-aee4-3becd76bc458",
+          "job_posting_id": "7a3601d6-b285-4927-b3e1-60a37d049e31",
+          "drive_id": null,
+          "campaign_id": null,
+          "slot_date": "2026-11-15",
+          "slot_time": "10:00:00",
+          "mode": "online",
+          "location_or_link": "https://meet.google.com/",
+          "panel_ids": [],
+          "capacity": 8,
+          "booked_count": 3,
+          "status": "open",
+          "created_by": null,
+          "created_at": "2026-11-11T19:25:56.072433+00:00",
+          "interviewer_name": ""
+        },
+        {
+          "id": "78153af1-a641-451b-9132-151561e9baba",
+          "job_posting_id": "1ea25988-c6c2-4ec7-94cb-2c70734531be",
+          "drive_id": null,
+          "campaign_id": null,
+          "slot_date": "2026-11-09",
+          "slot_time": "11:00:00",
+          "mode": "online",
+          "location_or_link": null,
+          "panel_ids": [],
+          "capacity": 5,
+          "booked_count": 0,
+          "status": "open",
+          "created_by": null,
+          "created_at": "2026-11-08T06:41:32.157312+00:00",
+          "interviewer_name": "Aarav Patil - HR Lead"
+        }
+      ]
+    },
+    "rms_interview_bookings": {
+      "exists": true,
+      "sample": null,
+      "error": "permission denied for table rms_interview_bookings"
+    },
+    "rms_interviewers": {
+      "exists": true,
+      "sample": null,
+      "error": "permission denied for table rms_interviewers"
+    },
+    "rms_interviewer_schedules": {
+      "exists": true,
+      "sample": null,
+      "error": "permission denied for table rms_interviewer_schedules"
+    },
+    "rms_interviewer_overrides": {
+      "exists": true,
+      "sample": null,
+      "error": "permission denied for table rms_interviewer_overrides"
+    },
+    "rms_interviewer_audit_log": {
+      "exists": true,
+      "sample": null,
+      "error": "permission denied for table rms_interviewer_audit_log"
+    },
+    "rms_interview_evaluations": {
+      "exists": true,
+      "sample": null,
+      "error": "permission denied for table rms_interview_evaluations"
+    },
+    "rms_reschedule_requests": {
+      "exists": true,
+      "sample": null,
+      "error": "permission denied for table rms_reschedule_requests"
+    },
+    "rms_recruitment_steps": {
+      "exists": true,
+      "sample": []
+    }
+  },
+  "checkTables": {
+    "rms_interview_sessions": {
+      "exists": true,
+      "sample": null,
+      "error": "Could not find the table 'public.rms_interview_sessions' in the schema cache"
+    },
+    "rms_technical_interruptions": {
+      "exists": true,
+      "sample": null,
+      "error": "Could not find the table 'public.rms_technical_interruptions' in the schema cache"
+    },
+    "rms_no_show_requests": {
+      "exists": true,
+      "sample": null,
+      "error": "Could not find the table 'public.rms_no_show_requests' in the schema cache"
+    },
+    "rms_evaluation_templates": {
+      "exists": true,
+      "sample": null,
+      "error": "Could not find the table 'public.rms_evaluation_templates' in the schema cache"
+    },
+    "rms_evaluation_criteria": {
+      "exists": true,
+      "sample": null,
+      "error": "Could not find the table 'public.rms_evaluation_criteria' in the schema cache"
+    },
+    "rms_interview_rounds": {
+      "exists": true,
+      "sample": null,
+      "error": "Could not find the table 'public.rms_interview_rounds' in the schema cache"
+    }
+  },
+  "rpcs": {
+    "rms_allocate_balanced_interviewer": {
+      "data": null,
+      "error": "Could not find the function public.rms_allocate_balanced_interviewer(p_date, p_time) in the schema cache"
+    },
+    "rms_book_interview_slot": {
+      "exists": false,
+      "message": "Could not find the function public.rms_book_interview_slot without parameters in the schema cache"
+    },
+    "rms_submit_reschedule_request": {
+      "exists": false,
+      "message": "Could not find the function public.rms_submit_reschedule_request without parameters in the schema cache"
+    },
+    "rms_review_reschedule_request": {
+      "exists": false,
+      "message": "Could not find the function public.rms_review_reschedule_request without parameters in the schema cache"
+    },
+    "rms_record_no_show": {
+      "exists": false,
+      "message": "Could not find the function public.rms_record_no_show without parameters in the schema cache"
+    },
+    "rms_approve_no_show_reattempt": {
+      "exists": false,
+      "message": "Could not find the function public.rms_approve_no_show_reattempt without parameters in the schema cache"
+    },
+    "rms_submit_interview_evaluation": {
+      "exists": false,
+      "message": "Could not find the function public.rms_submit_interview_evaluation without parameters in the schema cache"
+    },
+    "rms_record_final_selection": {
+      "exists": false,
+      "message": "Could not find the function public.rms_record_final_selection without parameters in the schema cache"
+    },
+    "rms_get_available_interview_slots": {
+      "exists": false,
+      "message": "Could not find the function public.rms_get_available_interview_slots without parameters in the schema cache"
+    },
+    "rms_start_interview_session": {
+      "exists": false,
+      "message": "Could not find the function public.rms_start_interview_session without parameters in the schema cache"
+    },
+    "rms_end_interview_session": {
+      "exists": false,
+      "message": "Could not find the function public.rms_end_interview_session without parameters in the schema cache"
+    }
+  },
+  "columnsInfo": {
+    "rms_interview_bookings": [
+      {
+        "column": "id",
+        "type": "uuid",
+        "nullable": "NO",
+        "default": "gen_random_uuid()"
+      },
+      {
+        "column": "application_id",
+        "type": "uuid",
+        "nullable": "NO",
+        "default": null
+      },
+      {
+        "column": "slot_id",
+        "type": "uuid",
+        "nullable": "NO",
+        "default": null
+      },
+      {
+        "column": "booked_at",
+        "type": "timestamp with time zone",
+        "nullable": "YES",
+        "default": "now()"
+      },
+      {
+        "column": "confirmation_sent_at",
+        "type": "timestamp with time zone",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "attendance_status",
+        "type": "text",
+        "nullable": "YES",
+        "default": "'booked'::text"
+      },
+      {
+        "column": "interviewer_id",
+        "type": "uuid",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "google_meet_link",
+        "type": "text",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "reschedule_count",
+        "type": "integer",
+        "nullable": "NO",
+        "default": "0"
+      },
+      {
+        "column": "no_show_recorded_at",
+        "type": "timestamp with time zone",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "no_show_reattempt_approved",
+        "type": "boolean",
+        "nullable": "NO",
+        "default": "false"
+      },
+      {
+        "column": "no_show_approved_by",
+        "type": "uuid",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "no_show_approved_at",
+        "type": "timestamp with time zone",
+        "nullable": "YES",
+        "default": null
+      }
+    ],
+    "rms_interview_evaluations": [
+      {
+        "column": "id",
+        "type": "uuid",
+        "nullable": "NO",
+        "default": "gen_random_uuid()"
+      },
+      {
+        "column": "application_id",
+        "type": "uuid",
+        "nullable": "NO",
+        "default": null
+      },
+      {
+        "column": "evaluator_id",
+        "type": "uuid",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "round_number",
+        "type": "integer",
+        "nullable": "NO",
+        "default": "1"
+      },
+      {
+        "column": "scores",
+        "type": "jsonb",
+        "nullable": "YES",
+        "default": "'{}'::jsonb"
+      },
+      {
+        "column": "remarks",
+        "type": "text",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "recommendation",
+        "type": "text",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "evaluated_at",
+        "type": "timestamp with time zone",
+        "nullable": "YES",
+        "default": "now()"
+      },
+      {
+        "column": "score_communication",
+        "type": "integer",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "score_subject_knowledge",
+        "type": "integer",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "score_experience",
+        "type": "integer",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "score_practical_knowledge",
+        "type": "integer",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "score_overall_rating",
+        "type": "integer",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "total_score",
+        "type": "integer",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "criterion_comments",
+        "type": "jsonb",
+        "nullable": "YES",
+        "default": "'{}'::jsonb"
+      },
+      {
+        "column": "overall_observations",
+        "type": "text",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "is_locked",
+        "type": "boolean",
+        "nullable": "NO",
+        "default": "false"
+      },
+      {
+        "column": "locked_at",
+        "type": "timestamp with time zone",
+        "nullable": "YES",
+        "default": null
+      }
+    ],
+    "rms_interview_slots": [
+      {
+        "column": "id",
+        "type": "uuid",
+        "nullable": "NO",
+        "default": "gen_random_uuid()"
+      },
+      {
+        "column": "job_posting_id",
+        "type": "uuid",
+        "nullable": "NO",
+        "default": null
+      },
+      {
+        "column": "drive_id",
+        "type": "uuid",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "campaign_id",
+        "type": "uuid",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "slot_date",
+        "type": "date",
+        "nullable": "NO",
+        "default": null
+      },
+      {
+        "column": "slot_time",
+        "type": "time without time zone",
+        "nullable": "NO",
+        "default": null
+      },
+      {
+        "column": "mode",
+        "type": "text",
+        "nullable": "NO",
+        "default": "'offline'::text"
+      },
+      {
+        "column": "location_or_link",
+        "type": "text",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "panel_ids",
+        "type": "jsonb",
+        "nullable": "YES",
+        "default": "'[]'::jsonb"
+      },
+      {
+        "column": "capacity",
+        "type": "integer",
+        "nullable": "NO",
+        "default": "1"
+      },
+      {
+        "column": "booked_count",
+        "type": "integer",
+        "nullable": "NO",
+        "default": "0"
+      },
+      {
+        "column": "status",
+        "type": "text",
+        "nullable": "NO",
+        "default": "'open'::text"
+      },
+      {
+        "column": "created_by",
+        "type": "uuid",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "created_at",
+        "type": "timestamp with time zone",
+        "nullable": "YES",
+        "default": "now()"
+      },
+      {
+        "column": "interviewer_name",
+        "type": "text",
+        "nullable": "YES",
+        "default": null
+      }
+    ],
+    "rms_interviewer_audit_log": [
+      {
+        "column": "id",
+        "type": "bigint",
+        "nullable": "NO",
+        "default": null
+      },
+      {
+        "column": "interviewer_id",
+        "type": "uuid",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "user_id",
+        "type": "uuid",
+        "nullable": "NO",
+        "default": null
+      },
+      {
+        "column": "action",
+        "type": "text",
+        "nullable": "NO",
+        "default": null
+      },
+      {
+        "column": "performed_by",
+        "type": "uuid",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "designation_at_time",
+        "type": "text",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "department_at_time",
+        "type": "text",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "reason",
+        "type": "text",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "metadata",
+        "type": "jsonb",
+        "nullable": "YES",
+        "default": "'{}'::jsonb"
+      },
+      {
+        "column": "created_at",
+        "type": "timestamp with time zone",
+        "nullable": "YES",
+        "default": "now()"
+      }
+    ],
+    "rms_interviewer_overrides": [
+      {
+        "column": "id",
+        "type": "uuid",
+        "nullable": "NO",
+        "default": "gen_random_uuid()"
+      },
+      {
+        "column": "interviewer_id",
+        "type": "uuid",
+        "nullable": "NO",
+        "default": null
+      },
+      {
+        "column": "override_date",
+        "type": "date",
+        "nullable": "NO",
+        "default": null
+      },
+      {
+        "column": "is_leave",
+        "type": "boolean",
+        "nullable": "NO",
+        "default": "false"
+      },
+      {
+        "column": "custom_start_time",
+        "type": "time without time zone",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "custom_end_time",
+        "type": "time without time zone",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "custom_capacity",
+        "type": "integer",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "reason",
+        "type": "text",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "approved_by",
+        "type": "uuid",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "created_at",
+        "type": "timestamp with time zone",
+        "nullable": "YES",
+        "default": "now()"
+      }
+    ],
+    "rms_interviewer_schedules": [
+      {
+        "column": "id",
+        "type": "uuid",
+        "nullable": "NO",
+        "default": "gen_random_uuid()"
+      },
+      {
+        "column": "interviewer_id",
+        "type": "uuid",
+        "nullable": "NO",
+        "default": null
+      },
+      {
+        "column": "day_of_week",
+        "type": "smallint",
+        "nullable": "NO",
+        "default": null
+      },
+      {
+        "column": "start_time",
+        "type": "time without time zone",
+        "nullable": "NO",
+        "default": "'10:00:00'::time without time zone"
+      },
+      {
+        "column": "end_time",
+        "type": "time without time zone",
+        "nullable": "NO",
+        "default": "'17:00:00'::time without time zone"
+      },
+      {
+        "column": "daily_capacity",
+        "type": "integer",
+        "nullable": "NO",
+        "default": "8"
+      },
+      {
+        "column": "is_active",
+        "type": "boolean",
+        "nullable": "NO",
+        "default": "true"
+      },
+      {
+        "column": "created_at",
+        "type": "timestamp with time zone",
+        "nullable": "YES",
+        "default": "now()"
+      },
+      {
+        "column": "updated_at",
+        "type": "timestamp with time zone",
+        "nullable": "YES",
+        "default": "now()"
+      }
+    ],
+    "rms_interviewers": [
+      {
+        "column": "id",
+        "type": "uuid",
+        "nullable": "NO",
+        "default": "gen_random_uuid()"
+      },
+      {
+        "column": "user_id",
+        "type": "uuid",
+        "nullable": "NO",
+        "default": null
+      },
+      {
+        "column": "is_active",
+        "type": "boolean",
+        "nullable": "NO",
+        "default": "true"
+      },
+      {
+        "column": "default_meet_link",
+        "type": "text",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "authorized_by",
+        "type": "uuid",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "authorized_at",
+        "type": "timestamp with time zone",
+        "nullable": "YES",
+        "default": "now()"
+      },
+      {
+        "column": "created_at",
+        "type": "timestamp with time zone",
+        "nullable": "YES",
+        "default": "now()"
+      },
+      {
+        "column": "updated_at",
+        "type": "timestamp with time zone",
+        "nullable": "YES",
+        "default": "now()"
+      },
+      {
+        "column": "deauthorized_at",
+        "type": "timestamp with time zone",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "deauthorized_by",
+        "type": "uuid",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "deauthorization_reason",
+        "type": "text",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "role_at_authorization",
+        "type": "text",
+        "nullable": "YES",
+        "default": null
+      }
+    ],
+    "rms_recruitment_steps": [
+      {
+        "column": "id",
+        "type": "uuid",
+        "nullable": "NO",
+        "default": "gen_random_uuid()"
+      },
+      {
+        "column": "job_id",
+        "type": "uuid",
+        "nullable": "NO",
+        "default": null
+      },
+      {
+        "column": "label",
+        "type": "text",
+        "nullable": "NO",
+        "default": null
+      },
+      {
+        "column": "description",
+        "type": "text",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "order",
+        "type": "integer",
+        "nullable": "NO",
+        "default": "0"
+      },
+      {
+        "column": "enabled",
+        "type": "boolean",
+        "nullable": "NO",
+        "default": "true"
+      },
+      {
+        "column": "created_at",
+        "type": "timestamp with time zone",
+        "nullable": "YES",
+        "default": "now()"
+      }
+    ],
+    "rms_reschedule_requests": [
+      {
+        "column": "id",
+        "type": "uuid",
+        "nullable": "NO",
+        "default": "gen_random_uuid()"
+      },
+      {
+        "column": "application_id",
+        "type": "uuid",
+        "nullable": "NO",
+        "default": null
+      },
+      {
+        "column": "current_booking_id",
+        "type": "uuid",
+        "nullable": "NO",
+        "default": null
+      },
+      {
+        "column": "requested_slot_id",
+        "type": "uuid",
+        "nullable": "NO",
+        "default": null
+      },
+      {
+        "column": "reason",
+        "type": "text",
+        "nullable": "NO",
+        "default": null
+      },
+      {
+        "column": "reschedule_number",
+        "type": "integer",
+        "nullable": "NO",
+        "default": "1"
+      },
+      {
+        "column": "status",
+        "type": "text",
+        "nullable": "NO",
+        "default": "'pending'::text"
+      },
+      {
+        "column": "admin_remarks",
+        "type": "text",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "reviewed_by",
+        "type": "uuid",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "reviewed_at",
+        "type": "timestamp with time zone",
+        "nullable": "YES",
+        "default": null
+      },
+      {
+        "column": "created_at",
+        "type": "timestamp with time zone",
+        "nullable": "YES",
+        "default": "now()"
+      }
+    ]
+  },
+  "allExistingRmsTables": [
+    "rms_application_notes",
+    "rms_application_stage_log",
+    "rms_application_status_log",
+    "rms_application_workflow_state",
+    "rms_applications",
+    "rms_appointment_letters",
+    "rms_appointment_templates",
+    "rms_campaign_job_postings",
+    "rms_campaigns",
+    "rms_candidate_documents",
+    "rms_candidate_profiles",
+    "rms_drive_batches",
+    "rms_drive_job_postings",
+    "rms_drive_registrations",
+    "rms_interview_bookings",
+    "rms_interview_evaluations",
+    "rms_interview_slots",
+    "rms_interviewer_audit_log",
+    "rms_interviewer_overrides",
+    "rms_interviewer_schedules",
+    "rms_interviewers",
+    "rms_job_analytics",
+    "rms_job_badges",
+    "rms_job_faqs",
+    "rms_job_postings",
+    "rms_notification_delivery_log",
+    "rms_notification_queue",
+    "rms_notification_templates",
+    "rms_organization_signatures",
+    "rms_payment_receipts",
+    "rms_payments",
+    "rms_recruitment_drives",
+    "rms_recruitment_steps",
+    "rms_reschedule_requests",
+    "rms_system_config",
+    "rms_training_allocations",
+    "rms_training_batches",
+    "rms_vacancies",
+    "rms_vacancy_audit",
+    "rms_workflow_stages",
+    "rms_workflow_templates"
+  ],
+  "allRmsFunctions": [
+    "rms_allocate_balanced_interviewer",
+    "rms_approve_no_show_reattempt",
+    "rms_authorize_interviewer",
+    "rms_auto_close_jobs",
+    "rms_auto_update_job_statuses",
+    "rms_book_interview_slot",
+    "rms_book_interview_slot_atomic",
+    "rms_bulk_archive_jobs",
+    "rms_bulk_job_status",
+    "rms_bulk_restore_jobs",
+    "rms_check_aadhaar_duplicate",
+    "rms_create_or_invite_staff",
+    "rms_ensure_job_analytics",
+    "rms_generate_application_number",
+    "rms_generate_candidate_id",
+    "rms_generate_letter_number",
+    "rms_generate_provisional_appointment_letter",
+    "rms_generate_receipt_number",
+    "rms_generate_staff_activation_password",
+    "rms_get_interviewer_audit_history",
+    "rms_increment_apply_clicks",
+    "rms_increment_job_views",
+    "rms_issue_final_appointment_letter",
+    "rms_job_stats",
+    "rms_list_staff_directory",
+    "rms_process_notification_batch",
+    "rms_record_final_selection",
+    "rms_record_no_show",
+    "rms_resolve_candidate_profile",
+    "rms_review_reschedule_request",
+    "rms_sign_provisional_appointment_letter",
+    "rms_staging_dummy_otp_login",
+    "rms_submit_candidate_application",
+    "rms_submit_interview_evaluation",
+    "rms_submit_reschedule_request",
+    "rms_toggle_interviewer_status",
+    "rms_toggle_staff_status",
+    "rms_update_booking_meet_link",
+    "rms_update_staff_profile"
+  ]
+}

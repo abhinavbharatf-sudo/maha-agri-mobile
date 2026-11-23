@@ -1,0 +1,62 @@
+{
+  "id": "TASK-20261117120905-3901",
+  "title": "Test Dangerous Repair Rejection",
+  "prompt": "Ensure security inspector audits repair payloads",
+  "state": "ROLLED_BACK",
+  "createdAt": "2026-11-17T12:09:05.683Z",
+  "updatedAt": "2026-11-17T12:09:06.229Z",
+  "affectedModules": [
+    "QA & Automation Infrastructure"
+  ],
+  "affectedFiles": [
+    "playwright.config.ts",
+    "e2e/interview-management.spec.ts"
+  ],
+  "acceptanceCriteria": [
+    "Strict TypeScript compilation (tsc --noEmit) passes with code 0.",
+    "All 449 unit and lifecycle regression tests pass without failure.",
+    "Production build compiles cleanly without chunk errors.",
+    "No regression in existing business rules or external integrations.",
+    "Zero unapproved database mutations against Staging or Production."
+  ],
+  "risks": [],
+  "approvalRequired": false,
+  "approvalReason": null,
+  "isApproved": false,
+  "gitCheckpoint": {
+    "originalBranch": "master",
+    "taskBranch": "task/task-20261117120905-3901",
+    "commitHash": "efcbbb49e406c1143ca4117e12854c424f9b0909",
+    "createdAt": "2026-11-17T12:09:05.947Z"
+  },
+  "plan": {
+    "affectedModules": [
+      "QA & Automation Infrastructure"
+    ],
+    "affectedFiles": [
+      "playwright.config.ts",
+      "e2e/interview-management.spec.ts"
+    ],
+    "acceptanceCriteria": [
+      "Strict TypeScript compilation (tsc --noEmit) passes with code 0.",
+      "All 449 unit and lifecycle regression tests pass without failure.",
+      "Production build compiles cleanly without chunk errors.",
+      "No regression in existing business rules or external integrations.",
+      "Zero unapproved database mutations against Staging or Production."
+    ],
+    "risks": [],
+    "summary": "[DETERMINISTIC_TEST] Analyzed task requirements across 1 module(s).",
+    "executionMode": "DETERMINISTIC_TEST"
+  },
+  "testResults": null,
+  "reviewResults": null,
+  "error": "Type error needing repair",
+  "evidenceZip": null,
+  "options": {
+    "mode": "DETERMINISTIC_TEST",
+    "autoRun": false
+  },
+  "executionMode": "DETERMINISTIC_TEST",
+  "aiProvider": "Deterministic Fallback",
+  "correctionCycles": 1
+}

@@ -166,6 +166,26 @@ export interface MultipleLocationsConfig {
   maxTalukasPerDistrict: 1 | 2 | number; // default: 2, max: 2
 }
 
+export type PositionInterviewStatus =
+  | 'active'
+  | 'on_hold'
+  | 'paused'
+  | 'booking_closed'
+  | 'completed'
+  | 'cancelled';
+
+export interface PositionInterviewHistoryEntry {
+  timestamp: string;
+  old_status: PositionInterviewStatus;
+  new_status: PositionInterviewStatus;
+  changed_by?: string;
+  reason?: string;
+  effective_date?: string;
+  expected_resume_date?: string;
+  allow_future_reopen?: boolean;
+  cancel_scope?: 'new_only' | 'all_existing';
+}
+
 export interface VacancyAllocationsConfig {
   vacancy_level?: VacancyLevel | null;
   posting_level?: PostingLevel | null;
@@ -179,6 +199,14 @@ export interface VacancyAllocationsConfig {
   calculated_grand_total?: number;
   experience_details?: string | null;
   jd_pdf_enabled?: boolean | null;
+  interview_status?: PositionInterviewStatus | null;
+  interview_status_reason?: string | null;
+  interview_effective_date?: string | null;
+  interview_expected_resume_date?: string | null;
+  interview_allow_future_reopen?: boolean | null;
+  interview_cancel_scope?: 'new_only' | 'all_existing' | null;
+  interview_updated_at?: string | null;
+  interview_history?: PositionInterviewHistoryEntry[] | null;
   [key: string]: any;
 }
 
@@ -305,6 +333,9 @@ export interface RmsJobPosting {
   multiple_locations_config?: MultipleLocationsConfig | null;
   questionnaire?: JobQuestionnaire | null;
   auto_calculate_vacancies?: boolean | null;
+  interview_booking_enabled?: boolean | null;
+  interview_status?: PositionInterviewStatus | null;
+  interview_status_reason?: string | null;
   created_by: string | null;
   created_at: string;
   updated_at: string;
@@ -489,7 +520,8 @@ export interface RmsApplicationWorkflowState {
 // ===== Interview =====
 export interface RmsInterviewSlot {
   id: string;
-  job_posting_id: string;
+  job_posting_id: string | null;
+  is_all_positions?: boolean;
   drive_id: string | null;
   campaign_id: string | null;
   slot_date: string;

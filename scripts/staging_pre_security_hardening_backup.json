@@ -1,0 +1,682 @@
+{
+  "timestamp": "2026-11-12T08:26:15.229Z",
+  "target_project": "vlpschmvotaunsxcunnn",
+  "policies": [
+    {
+      "schemaname": "public",
+      "tablename": "rms_applications",
+      "policyname": "rms_applications_anon_select",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "anon"
+      ],
+      "cmd": "SELECT",
+      "qual": "true",
+      "with_check": null
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_applications",
+      "policyname": "rms_applications_hr_select",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "authenticated"
+      ],
+      "cmd": "SELECT",
+      "qual": "true",
+      "with_check": null
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_applications",
+      "policyname": "rms_applications_hr_update",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "authenticated"
+      ],
+      "cmd": "UPDATE",
+      "qual": "true",
+      "with_check": "true"
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_applications",
+      "policyname": "rms_applications_insert_own",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "authenticated"
+      ],
+      "cmd": "INSERT",
+      "qual": null,
+      "with_check": "(candidate_id IN ( SELECT rms_candidate_profiles.id\n   FROM rms_candidate_profiles\n  WHERE (rms_candidate_profiles.user_id = auth.uid())))"
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_applications",
+      "policyname": "rms_applications_select_own",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "authenticated"
+      ],
+      "cmd": "SELECT",
+      "qual": "(candidate_id IN ( SELECT rms_candidate_profiles.id\n   FROM rms_candidate_profiles\n  WHERE (rms_candidate_profiles.user_id = auth.uid())))",
+      "with_check": null
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_applications",
+      "policyname": "rms_applications_update_own",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "authenticated"
+      ],
+      "cmd": "UPDATE",
+      "qual": "(candidate_id IN ( SELECT rms_candidate_profiles.id\n   FROM rms_candidate_profiles\n  WHERE (rms_candidate_profiles.user_id = auth.uid())))",
+      "with_check": "(candidate_id IN ( SELECT rms_candidate_profiles.id\n   FROM rms_candidate_profiles\n  WHERE (rms_candidate_profiles.user_id = auth.uid())))"
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_candidate_documents",
+      "policyname": "rms_docs_hr_select",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "authenticated"
+      ],
+      "cmd": "SELECT",
+      "qual": "true",
+      "with_check": null
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_candidate_documents",
+      "policyname": "rms_docs_hr_update",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "authenticated"
+      ],
+      "cmd": "UPDATE",
+      "qual": "true",
+      "with_check": "true"
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_candidate_documents",
+      "policyname": "rms_docs_insert_own",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "authenticated"
+      ],
+      "cmd": "INSERT",
+      "qual": null,
+      "with_check": "(candidate_id IN ( SELECT rms_candidate_profiles.id\n   FROM rms_candidate_profiles\n  WHERE (rms_candidate_profiles.user_id = auth.uid())))"
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_candidate_documents",
+      "policyname": "rms_docs_select_own",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "authenticated"
+      ],
+      "cmd": "SELECT",
+      "qual": "(candidate_id IN ( SELECT rms_candidate_profiles.id\n   FROM rms_candidate_profiles\n  WHERE (rms_candidate_profiles.user_id = auth.uid())))",
+      "with_check": null
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_candidate_documents",
+      "policyname": "rms_docs_update_own",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "authenticated"
+      ],
+      "cmd": "UPDATE",
+      "qual": "(candidate_id IN ( SELECT rms_candidate_profiles.id\n   FROM rms_candidate_profiles\n  WHERE (rms_candidate_profiles.user_id = auth.uid())))",
+      "with_check": "(candidate_id IN ( SELECT rms_candidate_profiles.id\n   FROM rms_candidate_profiles\n  WHERE (rms_candidate_profiles.user_id = auth.uid())))"
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_candidate_profiles",
+      "policyname": "rms_candidate_delete_own",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "authenticated"
+      ],
+      "cmd": "DELETE",
+      "qual": "(auth.uid() = user_id)",
+      "with_check": null
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_candidate_profiles",
+      "policyname": "rms_candidate_insert_own",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "authenticated"
+      ],
+      "cmd": "INSERT",
+      "qual": null,
+      "with_check": "(auth.uid() = user_id)"
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_candidate_profiles",
+      "policyname": "rms_candidate_select_own",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "authenticated"
+      ],
+      "cmd": "SELECT",
+      "qual": "(auth.uid() = user_id)",
+      "with_check": null
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_candidate_profiles",
+      "policyname": "rms_candidate_update_own",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "authenticated"
+      ],
+      "cmd": "UPDATE",
+      "qual": "(auth.uid() = user_id)",
+      "with_check": "(auth.uid() = user_id)"
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_candidate_profiles",
+      "policyname": "rms_candidates_anon_select",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "anon"
+      ],
+      "cmd": "SELECT",
+      "qual": "true",
+      "with_check": null
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_interview_bookings",
+      "policyname": "rms_bookings_anon_select",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "anon"
+      ],
+      "cmd": "SELECT",
+      "qual": "true",
+      "with_check": null
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_interview_bookings",
+      "policyname": "rms_bookings_insert_own",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "authenticated"
+      ],
+      "cmd": "INSERT",
+      "qual": null,
+      "with_check": "(application_id IN ( SELECT a.id\n   FROM (rms_applications a\n     JOIN rms_candidate_profiles cp ON ((cp.id = a.candidate_id)))\n  WHERE (cp.user_id = auth.uid())))"
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_interview_bookings",
+      "policyname": "rms_bookings_select_isolated",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "authenticated"
+      ],
+      "cmd": "SELECT",
+      "qual": "(is_admin() OR is_hr_or_admin() OR (interviewer_id IN ( SELECT rms_interviewers.id\n   FROM rms_interviewers\n  WHERE (rms_interviewers.user_id = auth.uid()))) OR (application_id IN ( SELECT a.id\n   FROM (rms_applications a\n     JOIN rms_candidate_profiles cp ON ((cp.id = a.candidate_id)))\n  WHERE (cp.user_id = auth.uid()))))",
+      "with_check": null
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_interview_bookings",
+      "policyname": "rms_bookings_update_admin_only",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "authenticated"
+      ],
+      "cmd": "UPDATE",
+      "qual": "(is_admin() OR is_hr_or_admin())",
+      "with_check": "(is_admin() OR is_hr_or_admin())"
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_interview_slots",
+      "policyname": "rms_slots_admin_write",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "authenticated"
+      ],
+      "cmd": "ALL",
+      "qual": "is_admin()",
+      "with_check": "is_admin()"
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_interview_slots",
+      "policyname": "rms_slots_anon_select",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "anon"
+      ],
+      "cmd": "SELECT",
+      "qual": "(status = ANY (ARRAY['available'::text, 'open'::text]))",
+      "with_check": null
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_interview_slots",
+      "policyname": "rms_slots_select",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "authenticated"
+      ],
+      "cmd": "SELECT",
+      "qual": "((status = ANY (ARRAY['available'::text, 'open'::text])) OR is_staff())",
+      "with_check": null
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_payments",
+      "policyname": "rms_payments_hr_select",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "authenticated"
+      ],
+      "cmd": "SELECT",
+      "qual": "true",
+      "with_check": null
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_payments",
+      "policyname": "rms_payments_hr_update",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "authenticated"
+      ],
+      "cmd": "UPDATE",
+      "qual": "true",
+      "with_check": "true"
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_payments",
+      "policyname": "rms_payments_insert_own",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "authenticated"
+      ],
+      "cmd": "INSERT",
+      "qual": null,
+      "with_check": "(application_id IN ( SELECT a.id\n   FROM (rms_applications a\n     JOIN rms_candidate_profiles cp ON ((cp.id = a.candidate_id)))\n  WHERE (cp.user_id = auth.uid())))"
+    },
+    {
+      "schemaname": "public",
+      "tablename": "rms_payments",
+      "policyname": "rms_payments_select_own",
+      "permissive": "PERMISSIVE",
+      "roles": [
+        "authenticated"
+      ],
+      "cmd": "SELECT",
+      "qual": "(application_id IN ( SELECT a.id\n   FROM (rms_applications a\n     JOIN rms_candidate_profiles cp ON ((cp.id = a.candidate_id)))\n  WHERE (cp.user_id = auth.uid())))",
+      "with_check": null
+    }
+  ],
+  "routine_grants": [
+    {
+      "routine_name": "rms_submit_candidate_application",
+      "grantee": "anon",
+      "privilege_type": "EXECUTE"
+    },
+    {
+      "routine_name": "rms_submit_candidate_application",
+      "grantee": "authenticated",
+      "privilege_type": "EXECUTE"
+    },
+    {
+      "routine_name": "rms_submit_candidate_application",
+      "grantee": "postgres",
+      "privilege_type": "EXECUTE"
+    },
+    {
+      "routine_name": "rms_submit_candidate_application",
+      "grantee": "PUBLIC",
+      "privilege_type": "EXECUTE"
+    },
+    {
+      "routine_name": "rms_resolve_candidate_profile",
+      "grantee": "anon",
+      "privilege_type": "EXECUTE"
+    },
+    {
+      "routine_name": "rms_resolve_candidate_profile",
+      "grantee": "authenticated",
+      "privilege_type": "EXECUTE"
+    },
+    {
+      "routine_name": "rms_resolve_candidate_profile",
+      "grantee": "postgres",
+      "privilege_type": "EXECUTE"
+    },
+    {
+      "routine_name": "rms_resolve_candidate_profile",
+      "grantee": "PUBLIC",
+      "privilege_type": "EXECUTE"
+    },
+    {
+      "routine_name": "rms_book_interview_slot",
+      "grantee": "anon",
+      "privilege_type": "EXECUTE"
+    },
+    {
+      "routine_name": "rms_book_interview_slot",
+      "grantee": "authenticated",
+      "privilege_type": "EXECUTE"
+    },
+    {
+      "routine_name": "rms_book_interview_slot",
+      "grantee": "postgres",
+      "privilege_type": "EXECUTE"
+    },
+    {
+      "routine_name": "rms_book_interview_slot",
+      "grantee": "PUBLIC",
+      "privilege_type": "EXECUTE"
+    },
+    {
+      "routine_name": "rms_allocate_balanced_interviewer",
+      "grantee": "authenticated",
+      "privilege_type": "EXECUTE"
+    },
+    {
+      "routine_name": "rms_allocate_balanced_interviewer",
+      "grantee": "postgres",
+      "privilege_type": "EXECUTE"
+    },
+    {
+      "routine_name": "rms_allocate_balanced_interviewer",
+      "grantee": "PUBLIC",
+      "privilege_type": "EXECUTE"
+    }
+  ],
+  "table_grants": [
+    {
+      "table_name": "rms_applications",
+      "grantee": "anon",
+      "privilege_type": "SELECT"
+    },
+    {
+      "table_name": "rms_applications",
+      "grantee": "anon",
+      "privilege_type": "REFERENCES"
+    },
+    {
+      "table_name": "rms_applications",
+      "grantee": "anon",
+      "privilege_type": "TRIGGER"
+    },
+    {
+      "table_name": "rms_applications",
+      "grantee": "authenticated",
+      "privilege_type": "INSERT"
+    },
+    {
+      "table_name": "rms_applications",
+      "grantee": "authenticated",
+      "privilege_type": "SELECT"
+    },
+    {
+      "table_name": "rms_applications",
+      "grantee": "authenticated",
+      "privilege_type": "UPDATE"
+    },
+    {
+      "table_name": "rms_applications",
+      "grantee": "authenticated",
+      "privilege_type": "TRUNCATE"
+    },
+    {
+      "table_name": "rms_applications",
+      "grantee": "authenticated",
+      "privilege_type": "REFERENCES"
+    },
+    {
+      "table_name": "rms_applications",
+      "grantee": "authenticated",
+      "privilege_type": "TRIGGER"
+    },
+    {
+      "table_name": "rms_candidate_profiles",
+      "grantee": "anon",
+      "privilege_type": "SELECT"
+    },
+    {
+      "table_name": "rms_candidate_profiles",
+      "grantee": "anon",
+      "privilege_type": "REFERENCES"
+    },
+    {
+      "table_name": "rms_candidate_profiles",
+      "grantee": "anon",
+      "privilege_type": "TRIGGER"
+    },
+    {
+      "table_name": "rms_candidate_profiles",
+      "grantee": "authenticated",
+      "privilege_type": "INSERT"
+    },
+    {
+      "table_name": "rms_candidate_profiles",
+      "grantee": "authenticated",
+      "privilege_type": "SELECT"
+    },
+    {
+      "table_name": "rms_candidate_profiles",
+      "grantee": "authenticated",
+      "privilege_type": "UPDATE"
+    },
+    {
+      "table_name": "rms_candidate_profiles",
+      "grantee": "authenticated",
+      "privilege_type": "DELETE"
+    },
+    {
+      "table_name": "rms_candidate_profiles",
+      "grantee": "authenticated",
+      "privilege_type": "TRUNCATE"
+    },
+    {
+      "table_name": "rms_candidate_profiles",
+      "grantee": "authenticated",
+      "privilege_type": "REFERENCES"
+    },
+    {
+      "table_name": "rms_candidate_profiles",
+      "grantee": "authenticated",
+      "privilege_type": "TRIGGER"
+    },
+    {
+      "table_name": "rms_candidate_documents",
+      "grantee": "anon",
+      "privilege_type": "REFERENCES"
+    },
+    {
+      "table_name": "rms_candidate_documents",
+      "grantee": "anon",
+      "privilege_type": "TRIGGER"
+    },
+    {
+      "table_name": "rms_candidate_documents",
+      "grantee": "authenticated",
+      "privilege_type": "INSERT"
+    },
+    {
+      "table_name": "rms_candidate_documents",
+      "grantee": "authenticated",
+      "privilege_type": "SELECT"
+    },
+    {
+      "table_name": "rms_candidate_documents",
+      "grantee": "authenticated",
+      "privilege_type": "UPDATE"
+    },
+    {
+      "table_name": "rms_candidate_documents",
+      "grantee": "authenticated",
+      "privilege_type": "DELETE"
+    },
+    {
+      "table_name": "rms_candidate_documents",
+      "grantee": "authenticated",
+      "privilege_type": "TRUNCATE"
+    },
+    {
+      "table_name": "rms_candidate_documents",
+      "grantee": "authenticated",
+      "privilege_type": "REFERENCES"
+    },
+    {
+      "table_name": "rms_candidate_documents",
+      "grantee": "authenticated",
+      "privilege_type": "TRIGGER"
+    },
+    {
+      "table_name": "rms_payments",
+      "grantee": "anon",
+      "privilege_type": "REFERENCES"
+    },
+    {
+      "table_name": "rms_payments",
+      "grantee": "anon",
+      "privilege_type": "TRIGGER"
+    },
+    {
+      "table_name": "rms_payments",
+      "grantee": "authenticated",
+      "privilege_type": "INSERT"
+    },
+    {
+      "table_name": "rms_payments",
+      "grantee": "authenticated",
+      "privilege_type": "SELECT"
+    },
+    {
+      "table_name": "rms_payments",
+      "grantee": "authenticated",
+      "privilege_type": "UPDATE"
+    },
+    {
+      "table_name": "rms_payments",
+      "grantee": "authenticated",
+      "privilege_type": "TRUNCATE"
+    },
+    {
+      "table_name": "rms_payments",
+      "grantee": "authenticated",
+      "privilege_type": "REFERENCES"
+    },
+    {
+      "table_name": "rms_payments",
+      "grantee": "authenticated",
+      "privilege_type": "TRIGGER"
+    },
+    {
+      "table_name": "rms_interview_slots",
+      "grantee": "authenticated",
+      "privilege_type": "INSERT"
+    },
+    {
+      "table_name": "rms_interview_slots",
+      "grantee": "authenticated",
+      "privilege_type": "SELECT"
+    },
+    {
+      "table_name": "rms_interview_slots",
+      "grantee": "authenticated",
+      "privilege_type": "UPDATE"
+    },
+    {
+      "table_name": "rms_interview_slots",
+      "grantee": "authenticated",
+      "privilege_type": "DELETE"
+    },
+    {
+      "table_name": "rms_interview_slots",
+      "grantee": "authenticated",
+      "privilege_type": "TRUNCATE"
+    },
+    {
+      "table_name": "rms_interview_slots",
+      "grantee": "authenticated",
+      "privilege_type": "REFERENCES"
+    },
+    {
+      "table_name": "rms_interview_slots",
+      "grantee": "authenticated",
+      "privilege_type": "TRIGGER"
+    },
+    {
+      "table_name": "rms_interview_slots",
+      "grantee": "anon",
+      "privilege_type": "SELECT"
+    },
+    {
+      "table_name": "rms_interview_bookings",
+      "grantee": "anon",
+      "privilege_type": "SELECT"
+    },
+    {
+      "table_name": "rms_interview_bookings",
+      "grantee": "anon",
+      "privilege_type": "REFERENCES"
+    },
+    {
+      "table_name": "rms_interview_bookings",
+      "grantee": "anon",
+      "privilege_type": "TRIGGER"
+    },
+    {
+      "table_name": "rms_interview_bookings",
+      "grantee": "authenticated",
+      "privilege_type": "SELECT"
+    },
+    {
+      "table_name": "rms_interview_bookings",
+      "grantee": "authenticated",
+      "privilege_type": "TRUNCATE"
+    },
+    {
+      "table_name": "rms_interview_bookings",
+      "grantee": "authenticated",
+      "privilege_type": "REFERENCES"
+    },
+    {
+      "table_name": "rms_interview_bookings",
+      "grantee": "authenticated",
+      "privilege_type": "TRIGGER"
+    }
+  ],
+  "functions": [
+    {
+      "proname": "rms_allocate_balanced_interviewer",
+      "def": "CREATE OR REPLACE FUNCTION public.rms_allocate_balanced_interviewer(p_slot_date date, p_slot_time time without time zone)\n RETURNS uuid\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'public', 'pg_temp'\nAS $function$\nDECLARE\n  v_dow int;\n  v_allocated_id uuid;\nBEGIN\n  v_dow := EXTRACT(DOW FROM p_slot_date)::int;\n\n  -- Select only active interviewers whose staff profile is active and access is permitted (not pending first login)\n  SELECT intv.id INTO v_allocated_id\n  FROM public.rms_interviewers intv\n  JOIN public.profiles p ON p.id = intv.user_id AND p.is_active = true\n  JOIN public.rms_interviewer_schedules sched \n    ON sched.interviewer_id = intv.id \n   AND sched.day_of_week = v_dow \n   AND sched.is_active = true\n  LEFT JOIN public.rms_interviewer_overrides ovr\n    ON ovr.interviewer_id = intv.id\n   AND ovr.override_date = p_slot_date\n  LEFT JOIN (\n    SELECT b.interviewer_id, count(*) AS booking_cnt\n    FROM public.rms_interview_bookings b\n    JOIN public.rms_interview_slots s ON s.id = b.slot_id\n    WHERE s.slot_date = p_slot_date\n      AND b.attendance_status != 'rescheduled'\n    GROUP BY b.interviewer_id\n  ) book_stats ON book_stats.interviewer_id = intv.id\n  WHERE intv.is_active = true\n    AND public.check_staff_access_permitted(p.id) = true\n    AND (ovr.id IS NULL OR ovr.is_leave = false)\n    AND p_slot_time >= COALESCE(ovr.custom_start_time, sched.start_time)\n    AND p_slot_time <  COALESCE(ovr.custom_end_time, sched.end_time)\n    AND COALESCE(book_stats.booking_cnt, 0) < COALESCE(ovr.custom_capacity, sched.daily_capacity, 8)\n    AND NOT EXISTS (\n      SELECT 1 \n      FROM public.rms_interview_bookings existing_b\n      JOIN public.rms_interview_slots existing_s ON existing_s.id = existing_b.slot_id\n      WHERE existing_b.interviewer_id = intv.id\n        AND existing_s.slot_date = p_slot_date\n        AND existing_s.slot_time = p_slot_time\n        AND existing_b.attendance_status != 'rescheduled'\n    )\n  ORDER BY \n    COALESCE(book_stats.booking_cnt, 0) ASC,\n    intv.created_at ASC,\n    intv.id ASC\n  LIMIT 1;\n\n  RETURN v_allocated_id;\nEND;\n$function$\n"
+    },
+    {
+      "proname": "rms_book_interview_slot",
+      "def": "CREATE OR REPLACE FUNCTION public.rms_book_interview_slot(p_application_id text, p_slot_id uuid, p_candidate_mobile text DEFAULT NULL::text)\n RETURNS jsonb\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'public', 'pg_temp'\nAS $function$\nDECLARE\n  v_caller_id         uuid;\n  v_app_uuid          uuid;\n  v_candidate_id      uuid;\n  v_candidate_user_id uuid;\n  v_cand_mobile       text;\n  v_app_status        text;\n  v_job_posting_id    uuid;\n  v_slot_job_id       uuid;\n  v_slot_status       text;\n  v_slot_capacity     int;\n  v_slot_booked       int;\n  v_slot_date         date;\n  v_slot_time         time;\n  v_slot_mode         text;\n  v_slot_location     text;\n  v_allocated_intv_id uuid;\n  v_booking_id        uuid;\n  v_app_fee_amount    numeric;\n  v_payment_status    text;\n  v_is_admin          boolean := false;\n  v_clean_caller_mob  text;\n  v_clean_cand_mob    text;\n  v_booking_record    record;\n  v_slot_record       record;\nBEGIN\n  v_caller_id := auth.uid();\n\n  IF v_caller_id IS NOT NULL THEN\n    SELECT EXISTS (\n      SELECT 1 FROM public.profiles p\n      JOIN public.rbac_roles r ON r.id = p.role_id\n      WHERE p.id = v_caller_id\n        AND p.is_active = true\n        AND r.key IN ('admin', 'super_admin', 'hr', 'hr_manager')\n    ) INTO v_is_admin;\n  END IF;\n\n  -- 1. Validate application UUID syntax strictly\n  IF p_application_id IS NULL OR NOT (p_application_id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') THEN\n    RETURN jsonb_build_object(\n      'success', false,\n      'code', 'INVALID_APPLICATION_ID',\n      'error', 'Valid application UUID is required. No synthetic fallbacks permitted.',\n      'message', 'Valid application UUID is required. No synthetic fallbacks permitted.'\n    );\n  END IF;\n\n  v_app_uuid := p_application_id::uuid;\n\n  -- 2. Fetch application record strictly (FOR UPDATE) - NEVER FALLBACK TO ANOTHER CANDIDATE\n  SELECT a.candidate_id, cp.user_id, cp.mobile, a.status, a.job_posting_id,\n         COALESCE(jp.application_fee_amount, 0)\n  INTO v_candidate_id, v_candidate_user_id, v_cand_mobile, v_app_status, v_job_posting_id,\n       v_app_fee_amount\n  FROM public.rms_applications a\n  JOIN public.rms_candidate_profiles cp ON cp.id = a.candidate_id\n  LEFT JOIN public.rms_job_postings jp ON jp.id = a.job_posting_id\n  WHERE a.id = v_app_uuid\n  FOR UPDATE OF a;\n\n  IF NOT FOUND THEN\n    RETURN jsonb_build_object(\n      'success', false,\n      'code', 'APP_NOT_FOUND',\n      'error', 'Application not found for the specified UUID.',\n      'message', 'Application not found for the specified UUID.'\n    );\n  END IF;\n\n  -- 3. STRICT Candidate Ownership Verification\n  IF v_is_admin THEN\n    NULL; -- Authorized staff\n  ELSIF v_caller_id IS NOT NULL THEN\n    IF v_candidate_user_id != v_caller_id THEN\n      RETURN jsonb_build_object(\n        'success', false,\n        'code', 'FORBIDDEN',\n        'error', 'Unauthorized. You do not own this application.',\n        'message', 'Unauthorized. You do not own this application.'\n      );\n    END IF;\n  ELSE\n    -- Anonymous / Test caller: MUST provide mobile number matching the application owner exactly\n    IF p_candidate_mobile IS NULL OR trim(p_candidate_mobile) = '' THEN\n      RETURN jsonb_build_object(\n        'success', false,\n        'code', 'AUTH_REQUIRED',\n        'error', 'Candidate verification mobile is required for booking.',\n        'message', 'Candidate verification mobile is required for booking.'\n      );\n    END IF;\n\n    v_clean_caller_mob := right(regexp_replace(p_candidate_mobile, '\\D', '', 'g'), 10);\n    v_clean_cand_mob   := right(regexp_replace(v_cand_mobile, '\\D', '', 'g'), 10);\n\n    IF v_clean_caller_mob != v_clean_cand_mob OR length(v_clean_caller_mob) != 10 THEN\n      RETURN jsonb_build_object(\n        'success', false,\n        'code', 'FORBIDDEN',\n        'error', 'Unauthorized. Provided mobile number does not match application owner.',\n        'message', 'Unauthorized. Provided mobile number does not match application owner.'\n      );\n    END IF;\n  END IF;\n\n  -- 4. Verify fee payment if required\n  IF v_app_fee_amount > 0 THEN\n    SELECT status INTO v_payment_status\n    FROM public.rms_payments\n    WHERE application_id = v_app_uuid\n      AND payment_type = 'application_fee'\n    ORDER BY created_at DESC\n    LIMIT 1;\n\n    IF v_payment_status IS DISTINCT FROM 'success' AND v_payment_status IS DISTINCT FROM 'captured' THEN\n      RETURN jsonb_build_object(\n        'success', false,\n        'code', 'PAYMENT_REQUIRED',\n        'error', 'Application fee payment required prior to booking interview slot.',\n        'message', 'Application fee payment required prior to booking interview slot.'\n      );\n    END IF;\n  END IF;\n\n  -- 5. Lock and verify slot\n  SELECT job_posting_id, status, capacity, booked_count, slot_date, slot_time, mode, location_or_link\n  INTO v_slot_job_id, v_slot_status, v_slot_capacity, v_slot_booked, v_slot_date, v_slot_time, v_slot_mode, v_slot_location\n  FROM public.rms_interview_slots\n  WHERE id = p_slot_id\n  FOR UPDATE;\n\n  IF NOT FOUND THEN\n    RETURN jsonb_build_object(\n      'success', false,\n      'code', 'SLOT_NOT_FOUND',\n      'error', 'Interview slot not found.',\n      'message', 'Interview slot not found.'\n    );\n  END IF;\n\n  IF v_slot_job_id != v_job_posting_id THEN\n    RETURN jsonb_build_object(\n      'success', false,\n      'code', 'POSITION_MISMATCH',\n      'error', 'Selected slot does not match application job position.',\n      'message', 'Selected slot does not match application job position.'\n    );\n  END IF;\n\n  IF v_slot_status != 'open' AND v_slot_status != 'available' THEN\n    RETURN jsonb_build_object(\n      'success', false,\n      'code', 'SLOT_CLOSED',\n      'error', 'Selected slot is no longer open.',\n      'message', 'Selected slot is no longer open.'\n    );\n  END IF;\n\n  -- Check if already booked for this application (idempotent re-booking check)\n  IF NOT EXISTS (SELECT 1 FROM public.rms_interview_bookings WHERE application_id = v_app_uuid AND slot_id = p_slot_id) THEN\n    IF v_slot_booked >= v_slot_capacity THEN\n      RETURN jsonb_build_object(\n        'success', false,\n        'code', 'SLOT_FULL',\n        'error', 'Slot capacity is full. Please choose another slot.',\n        'message', 'Slot capacity is full. Please choose another slot.'\n      );\n    END IF;\n  END IF;\n\n  -- 6. Allocate interviewer\n  v_allocated_intv_id := public.rms_allocate_balanced_interviewer(v_slot_date, v_slot_time);\n\n  -- 7. Insert or update interview booking for THIS EXACT APPLICATION\n  INSERT INTO public.rms_interview_bookings (\n    application_id, slot_id, interviewer_id, google_meet_link, attendance_status, booked_at\n  ) VALUES (\n    v_app_uuid, p_slot_id, v_allocated_intv_id, NULL, 'booked', now()\n  )\n  ON CONFLICT (application_id)\n  DO UPDATE SET\n    slot_id = EXCLUDED.slot_id,\n    interviewer_id = EXCLUDED.interviewer_id,\n    google_meet_link = NULL,\n    attendance_status = 'booked',\n    booked_at = now()\n  RETURNING id INTO v_booking_id;\n\n  -- 8. Reconcile slot booked count\n  SELECT count(*) INTO v_slot_booked\n  FROM public.rms_interview_bookings\n  WHERE slot_id = p_slot_id;\n\n  UPDATE public.rms_interview_slots\n  SET booked_count = v_slot_booked,\n      status = CASE WHEN v_slot_booked >= v_slot_capacity THEN 'full' ELSE 'open' END\n  WHERE id = p_slot_id;\n\n  -- 9. Advance application status\n  UPDATE public.rms_applications\n  SET status = 'interview_scheduled',\n      updated_at = now()\n  WHERE id = v_app_uuid;\n\n  SELECT * INTO v_booking_record FROM public.rms_interview_bookings WHERE id = v_booking_id;\n  SELECT * INTO v_slot_record FROM public.rms_interview_slots WHERE id = p_slot_id;\n\n  RETURN jsonb_build_object(\n    'success', true,\n    'booking_id', v_booking_id,\n    'slot_id', p_slot_id,\n    'slot_date', v_slot_date,\n    'slot_time', v_slot_time,\n    'mode', COALESCE(v_slot_mode, 'online'),\n    'google_meet_link', NULL,\n    'interviewer_allocated', (v_allocated_intv_id IS NOT NULL),\n    'booking', jsonb_build_object(\n      'id', v_booking_id,\n      'application_id', v_app_uuid,\n      'slot_id', p_slot_id,\n      'attendance_status', 'booked',\n      'booked_at', v_booking_record.booked_at,\n      'slot', row_to_json(v_slot_record)\n    ),\n    'slot', row_to_json(v_slot_record),\n    'message', 'Interview slot booked successfully.'\n  );\nEND;\n$function$\n"
+    },
+    {
+      "proname": "rms_resolve_candidate_profile",
+      "def": "CREATE OR REPLACE FUNCTION public.rms_resolve_candidate_profile(p_mobile text, p_full_name text DEFAULT NULL::text)\n RETURNS jsonb\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'public', 'pg_temp'\nAS $function$\nDECLARE\n  v_clean_mobile text;\n  v_profile record;\n  v_user_id uuid;\nBEGIN\n  v_clean_mobile := right(regexp_replace(p_mobile, '\\D', '', 'g'), 10);\n  IF length(v_clean_mobile) != 10 THEN\n    RETURN jsonb_build_object('success', false, 'error', 'Invalid mobile number. 10 digits required.');\n  END IF;\n\n  -- Check existing profile\n  SELECT * INTO v_profile\n  FROM public.rms_candidate_profiles\n  WHERE mobile = v_clean_mobile\n  LIMIT 1;\n\n  IF FOUND THEN\n    -- If full name is provided and changed, update it\n    IF p_full_name IS NOT NULL AND trim(p_full_name) != '' AND (v_profile.full_name IS NULL OR v_profile.full_name = '' OR v_profile.full_name LIKE 'Candidate %') THEN\n      UPDATE public.rms_candidate_profiles\n      SET full_name = trim(p_full_name),\n          updated_at = now()\n      WHERE id = v_profile.id\n      RETURNING * INTO v_profile;\n    END IF;\n\n    RETURN jsonb_build_object(\n      'success', true,\n      'is_new', false,\n      'profile', row_to_json(v_profile)\n    );\n  END IF;\n\n  -- Create user in auth.users if needed\n  SELECT id INTO v_user_id\n  FROM auth.users\n  WHERE phone = '+91' || v_clean_mobile\n     OR email = 'cand_' || v_clean_mobile || '@maha-agri.test'\n  LIMIT 1;\n\n  IF v_user_id IS NULL THEN\n    v_user_id := gen_random_uuid();\n    INSERT INTO auth.users (\n      id, aud, role, email, phone, created_at, updated_at\n    ) VALUES (\n      v_user_id, 'authenticated', 'authenticated',\n      'cand_' || v_clean_mobile || '@maha-agri.test',\n      '+91' || v_clean_mobile,\n      now(), now()\n    );\n  END IF;\n\n  -- Insert new profile (trigger rms_candidate_id_trigger auto-generates candidate_id ABF-CAND-XXXXXX)\n  INSERT INTO public.rms_candidate_profiles (\n    user_id, mobile, full_name, profile_complete, created_at, updated_at\n  ) VALUES (\n    v_user_id,\n    v_clean_mobile,\n    COALESCE(NULLIF(trim(p_full_name), ''), 'Candidate ' || right(v_clean_mobile, 4)),\n    false,\n    now(), now()\n  )\n  RETURNING * INTO v_profile;\n\n  RETURN jsonb_build_object(\n    'success', true,\n    'is_new', true,\n    'profile', row_to_json(v_profile)\n  );\nEND;\n$function$\n"
+    },
+    {
+      "proname": "rms_submit_candidate_application",
+      "def": "CREATE OR REPLACE FUNCTION public.rms_submit_candidate_application(p_candidate_id uuid, p_job_id uuid, p_application_data jsonb, p_preferred_district text DEFAULT NULL::text, p_preferred_taluka text DEFAULT NULL::text)\n RETURNS jsonb\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'public', 'pg_temp'\nAS $function$\nDECLARE\n  v_app_id uuid;\n  v_app_num text;\n  v_status text := 'submitted';\n  v_fee numeric := 0;\n  v_existing record;\nBEGIN\n  -- Verify candidate exists\n  IF NOT EXISTS (SELECT 1 FROM public.rms_candidate_profiles WHERE id = p_candidate_id) THEN\n    RETURN jsonb_build_object('success', false, 'error', 'Candidate profile not found.');\n  END IF;\n\n  -- Verify job exists & check fee\n  SELECT COALESCE(application_fee_amount, 0) INTO v_fee\n  FROM public.rms_job_postings\n  WHERE id = p_job_id;\n\n  IF NOT FOUND THEN\n    RETURN jsonb_build_object('success', false, 'error', 'Job posting not found.');\n  END IF;\n\n  IF v_fee > 0 THEN\n    v_status := 'payment_pending';\n  END IF;\n\n  -- Check existing application for duplicate prevention\n  SELECT id, application_number, status, created_at INTO v_existing\n  FROM public.rms_applications\n  WHERE candidate_id = p_candidate_id\n    AND job_posting_id = p_job_id\n  LIMIT 1;\n\n  IF FOUND THEN\n    RETURN jsonb_build_object(\n      'success', true,\n      'is_duplicate', true,\n      'application_id', v_existing.id,\n      'application_number', v_existing.application_number,\n      'status', v_existing.status,\n      'submitted_at', v_existing.created_at\n    );\n  END IF;\n\n  -- Insert new application (trigger rms_application_number_trigger generates application_number ABF-APP-XXXXXX)\n  INSERT INTO public.rms_applications (\n    candidate_id,\n    job_posting_id,\n    status,\n    application_data,\n    preferred_district,\n    preferred_location,\n    submitted_at,\n    created_at,\n    updated_at\n  ) VALUES (\n    p_candidate_id,\n    p_job_id,\n    v_status,\n    COALESCE(p_application_data, '{}'::jsonb),\n    p_preferred_district,\n    p_preferred_taluka,\n    now(),\n    now(),\n    now()\n  )\n  RETURNING id, application_number, status, created_at INTO v_app_id, v_app_num, v_status, v_existing.created_at;\n\n  RETURN jsonb_build_object(\n    'success', true,\n    'is_duplicate', false,\n    'application_id', v_app_id,\n    'application_number', v_app_num,\n    'status', v_status,\n    'submitted_at', v_existing.created_at\n  );\nEND;\n$function$\n"
+    }
+  ]
+}

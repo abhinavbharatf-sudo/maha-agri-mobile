@@ -126,14 +126,35 @@ export function CandidateAuthProvider({ children }: { children: ReactNode }) {
         sessPhone &&
         sessPhone.length === 10 &&
         sess.user.phone_confirmed_at &&
-        !sess.user.email
+        (!sess.user.email || sess.user.email.endsWith('@maha-agri.test'))
       );
 
       if (!isCandidatePhoneSession) {
         setSession(null);
         setProfile(null);
         if (isDummyOtpMode() && storedMobile) {
-          loadProfile(`dummy-candidate-${storedMobile}`, storedMobile).finally(() => {
+          (async () => {
+            try {
+              const { data: loginData } = await (candidateSupabase.rpc as any)('rms_staging_dummy_otp_login', {
+                p_mobile: storedMobile,
+                p_token: '123456',
+              });
+              if (loginData?.email && loginData?.password) {
+                const { data: signData } = await candidateSupabase.auth.signInWithPassword({
+                  email: loginData.email,
+                  password: loginData.password,
+                });
+                if (signData?.session) {
+                  setSession(signData.session);
+                  if (signData.user) {
+                    await loadProfile(signData.user.id, storedMobile);
+                  }
+                  return;
+                }
+              }
+            } catch {}
+            await loadProfile(`dummy-candidate-${storedMobile}`, storedMobile);
+          })().finally(() => {
             if (mounted) setLoading(false);
           });
         } else {
@@ -168,7 +189,7 @@ export function CandidateAuthProvider({ children }: { children: ReactNode }) {
           sessPhone &&
           sessPhone.length === 10 &&
           newSession.user.phone_confirmed_at &&
-          !newSession.user.email
+          (!newSession.user.email || newSession.user.email.endsWith('@maha-agri.test'))
         );
 
         if (!isCandidatePhoneSession) {

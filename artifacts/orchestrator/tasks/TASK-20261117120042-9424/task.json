@@ -1,0 +1,26 @@
+{
+  "id": "TASK-20261117120042-9424",
+  "title": "Innocuous Sounding Task",
+  "prompt": "Update UI button layout for candidates",
+  "state": "BLOCKED",
+  "createdAt": "2026-11-17T12:00:42.961Z",
+  "updatedAt": "2026-11-17T12:00:42.976Z",
+  "affectedModules": [],
+  "affectedFiles": [],
+  "acceptanceCriteria": [],
+  "risks": [],
+  "approvalRequired": false,
+  "approvalReason": null,
+  "isApproved": false,
+  "gitCheckpoint": null,
+  "plan": null,
+  "testResults": null,
+  "reviewResults": null,
+  "error": "AI_PROVIDER_UNAVAILABLE: No live LLM key or local model configured. Deterministic fallback prohibited in live mode.",
+  "evidenceZip": null,
+  "options": {
+    "autoRun": false
+  },
+  "executionMode": "UNAVAILABLE",
+  "aiProvider": "None"
+}

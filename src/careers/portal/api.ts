@@ -7,7 +7,7 @@
 
 import { supabase } from '../../lib/supabase/client';
 import { sendApplicationSubmittedTemplate } from '../../services/whatsappService';
-import { createApplication, upsertCandidateProfile } from '../lib/api';
+import { createApplication, upsertCandidateProfile, resolveCandidateApplication } from '../lib/api';
 import { isDummyOtpMode } from '../lib/dummyOtp';
 import { maskAadhaar } from './utils/verhoeff';
 import type { MasterProfileFormData, JobSpecificFormData, PortalStep, FinalDeclarationData } from './types';
@@ -86,8 +86,43 @@ export async function submitCandidateApplication({
     aadhaarNumber: masterProfile.aadhaarNumber ? maskAadhaar(masterProfile.aadhaarNumber) : undefined,
   };
 
-  // Local Dummy Mode: Safe simulation for frontend test harness
+  // Authoritative Database Pre-Resolution: Check if an active application already exists in PostgreSQL
+  const cleanMobile = masterProfile.mobile?.trim().replace(/\D/g, '').slice(-10);
+  if (cleanMobile && cleanMobile.length === 10 && job?.id) {
+    try {
+      const resolved = await resolveCandidateApplication(job.id, cleanMobile);
+      if (resolved?.data?.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(resolved.data.id)) {
+        return {
+          success: true,
+          applicationId: resolved.data.id,
+          applicationNumber: resolved.data.application_number,
+          status: resolved.data.status || targetStatus,
+          submittedAt: resolved.data.submitted_at || nowIso,
+          alreadySubmitted: true,
+        };
+      }
+    } catch {}
+  }
+
+  // Local Dummy Mode: Safe simulation only when offline/unconnected
   if (isDummyOtpMode() && (userId.startsWith('dummy-') || (masterProfile.mobile && userId.includes(masterProfile.mobile)))) {
+    // Attempt live resolution one more time before generating test fallback
+    if (cleanMobile && job?.id) {
+      try {
+        const resolved = await resolveCandidateApplication(job.id, cleanMobile);
+        if (resolved?.data?.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(resolved.data.id)) {
+          return {
+            success: true,
+            applicationId: resolved.data.id,
+            applicationNumber: resolved.data.application_number,
+            status: resolved.data.status || targetStatus,
+            submittedAt: resolved.data.submitted_at || nowIso,
+            alreadySubmitted: true,
+          };
+        }
+      } catch {}
+    }
+
     const dummyAppNum = `ABF-APP-TEST-${Math.floor(100000 + Math.random() * 900000)}`;
     const dummyAppId = `dummy-app-${Date.now()}`;
     const nowIso = new Date().toISOString();
@@ -168,11 +203,18 @@ export async function submitCandidateApplication({
     finalAlreadySubmitted = !!rpcResult.already_submitted;
   } else {
     // 2. Resilient Fallback Engine: Standard Supabase table transactions
+    const rawSubmitGender = (masterProfile.gender || '').toLowerCase();
+    const normalizedSubmitGender =
+      rawSubmitGender === 'male' ? 'male' :
+      rawSubmitGender === 'female' ? 'female' :
+      (rawSubmitGender === 'other' || rawSubmitGender === 'transgender') ? 'other' :
+      rawSubmitGender === 'prefer_not_to_say' ? 'prefer_not_to_say' : null;
+
     const { data: profData } = await upsertCandidateProfile({
       user_id: userId,
       full_name: masterProfile.fullName,
       date_of_birth: masterProfile.dateOfBirth,
-      gender: masterProfile.gender as any,
+      gender: normalizedSubmitGender as any,
       mobile: masterProfile.mobile,
       emergency_mobile: masterProfile.alternateMobile || null,
       email: masterProfile.email || null,
@@ -387,12 +429,19 @@ export async function saveCandidateDraft({
     // 1. Ensure master profile is persisted with a valid rms_candidate_profiles record
     const fallbackMobile = typeof window !== 'undefined' ? localStorage.getItem('maha_verified_mobile') : null;
     const targetMobile = masterProfile.mobile || fallbackMobile;
+    const rawDraftGender = (masterProfile.gender || '').toLowerCase();
+    const normalizedDraftGender =
+      rawDraftGender === 'male' ? 'male' :
+      rawDraftGender === 'female' ? 'female' :
+      (rawDraftGender === 'other' || rawDraftGender === 'transgender') ? 'other' :
+      rawDraftGender === 'prefer_not_to_say' ? 'prefer_not_to_say' : null;
+
     if (masterProfile.fullName || targetMobile) {
       const { data: profData } = await upsertCandidateProfile({
         user_id: userId,
         full_name: masterProfile.fullName || 'Candidate',
         date_of_birth: masterProfile.dateOfBirth || null,
-        gender: (masterProfile.gender as any) || null,
+        gender: normalizedDraftGender as any,
         mobile: targetMobile || '0000000000',
         emergency_mobile: masterProfile.alternateMobile || null,
         email: masterProfile.email || null,

@@ -1,0 +1,14 @@
+{
+  "passed": true,
+  "violations": [],
+  "structuredViolations": [],
+  "findings": [
+    {
+      "severity": "WARNING",
+      "file": "typescript",
+      "rule": "TYPE_SAFETY",
+      "message": "Code Quality Notice: Explicit \"any\" type usage detected. Prefer strict TypeScript interface."
+    }
+  ],
+  "summary": "Independent code review PASSED. Inspected 3 file(s) across 3236 diff lines."
+}

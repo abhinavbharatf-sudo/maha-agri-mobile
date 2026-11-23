@@ -1,0 +1,22 @@
+{
+  "id": "TASK-20261117110516-6507",
+  "title": "Deep Protocol Validation Task",
+  "prompt": "Protocol smoke test verifying MCP input and state handling.",
+  "state": "ROLLED_BACK",
+  "createdAt": "2026-11-17T11:05:16.708Z",
+  "updatedAt": "2026-11-17T11:05:23.795Z",
+  "affectedModules": [],
+  "affectedFiles": [],
+  "acceptanceCriteria": [],
+  "risks": [],
+  "approvalRequired": false,
+  "approvalReason": null,
+  "isApproved": false,
+  "gitCheckpoint": null,
+  "plan": null,
+  "testResults": null,
+  "reviewResults": null,
+  "error": "Automated test suite cleanup",
+  "evidenceZip": null,
+  "options": {}
+}

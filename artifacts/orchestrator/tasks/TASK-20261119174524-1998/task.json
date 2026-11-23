@@ -1,0 +1,25 @@
+{
+  "id": "TASK-20261119174524-1998",
+  "title": "REST API Task for Custom GPT",
+  "prompt": "Testing Custom GPT action endpoint",
+  "state": "CANCELLED",
+  "createdAt": "2026-11-19T17:45:24.709Z",
+  "updatedAt": "2026-11-19T17:45:26.316Z",
+  "affectedModules": [],
+  "affectedFiles": [],
+  "acceptanceCriteria": [],
+  "risks": [],
+  "approvalRequired": false,
+  "approvalReason": null,
+  "isApproved": false,
+  "gitCheckpoint": null,
+  "plan": null,
+  "testResults": null,
+  "reviewResults": null,
+  "error": "REST cleanup",
+  "evidenceZip": null,
+  "options": {
+    "mode": "DETERMINISTIC_TEST"
+  },
+  "rollbackStatus": "NOT_REQUIRED"
+}

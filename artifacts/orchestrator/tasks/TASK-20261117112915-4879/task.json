@@ -1,0 +1,55 @@
+{
+  "id": "TASK-20261117112915-4879",
+  "title": "Orchestrator Test Math Normalization Utility",
+  "prompt": "Implement a pure test normalization helper inside orchestrator/__tests__/sample-utility.js. Must be self-contained and isolated from application source.",
+  "state": "TESTING",
+  "createdAt": "2026-11-17T11:29:15.605Z",
+  "updatedAt": "2026-11-17T11:29:16.111Z",
+  "affectedModules": [
+    "QA & Automation Infrastructure"
+  ],
+  "affectedFiles": [
+    "playwright.config.ts",
+    "e2e/interview-management.spec.ts"
+  ],
+  "acceptanceCriteria": [
+    "Strict TypeScript compilation (tsc --noEmit) passes with code 0.",
+    "All 449 unit and lifecycle regression tests pass without failure.",
+    "Production build compiles cleanly without chunk errors.",
+    "No regression in existing business rules or external integrations.",
+    "Zero unapproved database mutations against Staging or Production."
+  ],
+  "risks": [],
+  "approvalRequired": false,
+  "approvalReason": null,
+  "isApproved": false,
+  "gitCheckpoint": {
+    "originalBranch": "master",
+    "taskBranch": "task/task-20261117112915-4879",
+    "commitHash": "efcbbb49e406c1143ca4117e12854c424f9b0909",
+    "createdAt": "2026-11-17T11:29:15.937Z"
+  },
+  "plan": {
+    "affectedModules": [
+      "QA & Automation Infrastructure"
+    ],
+    "affectedFiles": [
+      "playwright.config.ts",
+      "e2e/interview-management.spec.ts"
+    ],
+    "acceptanceCriteria": [
+      "Strict TypeScript compilation (tsc --noEmit) passes with code 0.",
+      "All 449 unit and lifecycle regression tests pass without failure.",
+      "Production build compiles cleanly without chunk errors.",
+      "No regression in existing business rules or external integrations.",
+      "Zero unapproved database mutations against Staging or Production."
+    ],
+    "risks": [],
+    "summary": "[FallbackProvider] Analyzed task requirements across 1 module(s) with 0 risk items."
+  },
+  "testResults": null,
+  "reviewResults": null,
+  "error": null,
+  "evidenceZip": null,
+  "options": {}
+}

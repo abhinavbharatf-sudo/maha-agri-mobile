@@ -1,0 +1,33 @@
+{
+  "status": "ONLINE",
+  "connectedAt": "2026-11-19T18:05:00.000Z",
+  "localPort": 3333,
+  "publicHttpsUrl": "https://43dca95f95680e.app.lhr.life",
+  "endpoints": {
+    "health": "https://43dca95f95680e.app.lhr.life/health",
+    "openApiSpec": "https://43dca95f95680e.app.lhr.life/openapi.json",
+    "mcpSse": "https://43dca95f95680e.app.lhr.life/sse",
+    "mcpMessages": "https://43dca95f95680e.app.lhr.life/messages",
+    "restTasks": "https://43dca95f95680e.app.lhr.life/api/tasks",
+    "restVerify": "https://43dca95f95680e.app.lhr.life/api/verify",
+    "restEvidence": "https://43dca95f95680e.app.lhr.life/api/evidence"
+  },
+  "security": {
+    "authType": "Bearer",
+    "storageLocation": "PROTECTED_ENVIRONMENT_VARIABLE: CHATGPT_BRIDGE_SECRET",
+    "token": "[PROTECTED_ENVIRONMENT_VARIABLE]"
+  },
+  "mcpConfiguration": {
+    "name": "maha-agri-sdlc-orchestrator",
+    "transport": "sse",
+    "url": "https://43dca95f95680e.app.lhr.life/sse",
+    "headers": {
+      "Authorization": "Bearer [PROTECTED_ENVIRONMENT_VARIABLE: CHATGPT_BRIDGE_SECRET]"
+    }
+  },
+  "chatGptActionConfiguration": {
+    "schemaUrl": "https://43dca95f95680e.app.lhr.life/openapi.json",
+    "authType": "Bearer",
+    "apiToken": "[PROTECTED_ENVIRONMENT_VARIABLE: CHATGPT_BRIDGE_SECRET]"
+  }
+}

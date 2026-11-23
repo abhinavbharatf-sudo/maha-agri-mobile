@@ -1,0 +1,55 @@
+{
+  "id": "TASK-20261117112904-6087",
+  "title": "Innocuous Sounding Task",
+  "prompt": "Update UI button layout for candidates",
+  "state": "BLOCKED",
+  "createdAt": "2026-11-17T11:29:04.693Z",
+  "updatedAt": "2026-11-17T11:29:05.040Z",
+  "affectedModules": [
+    "Candidate Portal"
+  ],
+  "affectedFiles": [
+    "src/careers/portal/CandidateApplyWizard.tsx"
+  ],
+  "acceptanceCriteria": [
+    "Strict TypeScript compilation (tsc --noEmit) passes with code 0.",
+    "All 449 unit and lifecycle regression tests pass without failure.",
+    "Production build compiles cleanly without chunk errors.",
+    "No regression in existing business rules or external integrations.",
+    "Zero unapproved database mutations against Staging or Production."
+  ],
+  "risks": [],
+  "approvalRequired": true,
+  "approvalReason": "Direct mutation against protected table detected in src/utils/sneakyMutation.ts",
+  "isApproved": false,
+  "gitCheckpoint": {
+    "originalBranch": "master",
+    "taskBranch": "task/task-20261117112904-6087",
+    "commitHash": "efcbbb49e406c1143ca4117e12854c424f9b0909",
+    "createdAt": "2026-11-17T11:29:05.035Z"
+  },
+  "plan": {
+    "affectedModules": [
+      "Candidate Portal"
+    ],
+    "affectedFiles": [
+      "src/careers/portal/CandidateApplyWizard.tsx"
+    ],
+    "acceptanceCriteria": [
+      "Strict TypeScript compilation (tsc --noEmit) passes with code 0.",
+      "All 449 unit and lifecycle regression tests pass without failure.",
+      "Production build compiles cleanly without chunk errors.",
+      "No regression in existing business rules or external integrations.",
+      "Zero unapproved database mutations against Staging or Production."
+    ],
+    "risks": [],
+    "summary": "[FallbackProvider] Analyzed task requirements across 1 module(s) with 0 risk items."
+  },
+  "testResults": null,
+  "reviewResults": null,
+  "error": "Deep content inspection blocked execution: Direct mutation against protected table detected in src/utils/sneakyMutation.ts",
+  "evidenceZip": null,
+  "options": {
+    "autoRun": false
+  }
+}

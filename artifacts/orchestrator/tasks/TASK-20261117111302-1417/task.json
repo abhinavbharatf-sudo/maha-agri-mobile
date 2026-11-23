@@ -1,0 +1,82 @@
+{
+  "id": "TASK-20261117111302-1417",
+  "title": "Orchestrator Test Math Normalization Utility",
+  "prompt": "Implement a pure test normalization helper inside orchestrator/__tests__/sample-utility.js. Must be self-contained and isolated from application source.",
+  "state": "COMPLETED",
+  "createdAt": "2026-11-17T11:13:02.564Z",
+  "updatedAt": "2026-11-17T11:15:16.241Z",
+  "affectedModules": [
+    "QA & Automation Infrastructure"
+  ],
+  "affectedFiles": [
+    "playwright.config.ts",
+    "e2e/interview-management.spec.ts"
+  ],
+  "acceptanceCriteria": [
+    "Strict TypeScript compilation (tsc --noEmit) passes with code 0.",
+    "All 449 unit and lifecycle regression tests pass without failure.",
+    "Production build compiles cleanly without chunk errors.",
+    "No regression in existing business rules or external integrations.",
+    "Zero unapproved database mutations against Staging or Production."
+  ],
+  "risks": [],
+  "approvalRequired": false,
+  "approvalReason": null,
+  "isApproved": false,
+  "gitCheckpoint": {
+    "originalBranch": "master",
+    "taskBranch": "task/task-20261117111302-1417",
+    "commitHash": "efcbbb49e406c1143ca4117e12854c424f9b0909",
+    "createdAt": "2026-11-17T11:13:02.991Z"
+  },
+  "plan": {
+    "affectedModules": [
+      "QA & Automation Infrastructure"
+    ],
+    "affectedFiles": [
+      "playwright.config.ts",
+      "e2e/interview-management.spec.ts"
+    ],
+    "acceptanceCriteria": [
+      "Strict TypeScript compilation (tsc --noEmit) passes with code 0.",
+      "All 449 unit and lifecycle regression tests pass without failure.",
+      "Production build compiles cleanly without chunk errors.",
+      "No regression in existing business rules or external integrations.",
+      "Zero unapproved database mutations against Staging or Production."
+    ],
+    "risks": [],
+    "summary": "Analyzed task requirements across 1 module(s). Identified 0 risk items."
+  },
+  "testResults": {
+    "typeCheck": {
+      "success": true
+    },
+    "unitTests": {
+      "success": true,
+      "count": 449
+    },
+    "build": {
+      "success": true
+    },
+    "playwright": {
+      "success": true,
+      "totalTests": 14,
+      "passedTests": 14,
+      "failedTests": 0,
+      "screenshotCount": 14,
+      "durationSeconds": "97.29",
+      "summary": "Browser verification passed 14/14 tests. Captured 14 PII-masked screenshots."
+    }
+  },
+  "reviewResults": {
+    "passed": true,
+    "violations": [],
+    "findings": [
+      "Code Quality Notice: Explicit \"any\" type usage detected. Prefer strict TypeScript interface."
+    ],
+    "summary": "Independent code review PASSED. Inspected 256 file(s) across 3237 diff lines."
+  },
+  "error": null,
+  "evidenceZip": "E:\\project-bolt-sb1-qsboyjjv\\project\\artifacts\\interview-management\\MAHA_AGRI_RMS_AUTOMATED_EVIDENCE.zip",
+  "options": {}
+}

@@ -1,0 +1,22 @@
+{
+  "id": "TASK-20261116211730-5474",
+  "title": "MCP Protocol Smoke Test",
+  "prompt": "Verify that tasks can be submitted and tracked via STDIO MCP transport.",
+  "state": "ROLLED_BACK",
+  "createdAt": "2026-11-16T21:17:30.710Z",
+  "updatedAt": "2026-11-16T21:17:30.741Z",
+  "affectedModules": [],
+  "affectedFiles": [],
+  "acceptanceCriteria": [],
+  "risks": [],
+  "approvalRequired": false,
+  "approvalReason": null,
+  "isApproved": false,
+  "gitCheckpoint": null,
+  "plan": null,
+  "testResults": null,
+  "reviewResults": null,
+  "error": "Smoke test completion",
+  "evidenceZip": null,
+  "options": {}
+}

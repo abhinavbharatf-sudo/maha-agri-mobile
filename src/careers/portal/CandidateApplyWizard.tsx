@@ -188,13 +188,23 @@ export default function CandidateApplyWizard({ jobId: propJobId }: CandidateAppl
         }
       } catch {}
 
+      // Retrieve session cached master profile (preserves unmasked Aadhaar and gender across refreshes)
+      let cachedMaster: Partial<MasterProfileFormData> = {};
+      try {
+        if (typeof window !== 'undefined' && cleanMobile) {
+          const rawMaster = sessionStorage.getItem(`maha_active_master_profile_${cleanMobile}`);
+          if (rawMaster) cachedMaster = JSON.parse(rawMaster);
+        }
+      } catch {}
+
       const freshCandidateState: PortalWizardState = {
         ...INITIAL_WIZARD_STATE,
         masterProfile: {
           ...INITIAL_WIZARD_STATE.masterProfile,
-          fullName: isProfileMatching ? (profile?.full_name || state.masterProfile.fullName || '') : (state.masterProfile.fullName || ''),
-          dateOfBirth: isProfileMatching ? (profile?.date_of_birth || state.masterProfile.dateOfBirth || '') : (state.masterProfile.dateOfBirth || ''),
-          gender: isProfileMatching ? (profile?.gender || state.masterProfile.gender || '') : (state.masterProfile.gender || ''),
+          fullName: isProfileMatching ? (profile?.full_name || cachedMaster.fullName || state.masterProfile.fullName || '') : (cachedMaster.fullName || state.masterProfile.fullName || ''),
+          dateOfBirth: isProfileMatching ? (profile?.date_of_birth || cachedMaster.dateOfBirth || state.masterProfile.dateOfBirth || '') : (cachedMaster.dateOfBirth || state.masterProfile.dateOfBirth || ''),
+          gender: isProfileMatching ? (profile?.gender || cachedMaster.gender || state.masterProfile.gender || '') : (cachedMaster.gender || state.masterProfile.gender || ''),
+          aadhaarNumber: cachedMaster.aadhaarNumber || state.masterProfile.aadhaarNumber || '',
           mobile: cleanMobile,
           alternateMobile: isProfileMatching ? (profile?.alternate_mobile || profile?.emergency_mobile || (profile as any)?.alternate_mobile || state.masterProfile.alternateMobile || '') : (state.masterProfile.alternateMobile || ''),
           casteCategory: isProfileMatching ? (profile?.caste_category || state.masterProfile.casteCategory || '') : (state.masterProfile.casteCategory || ''),
@@ -228,7 +238,7 @@ export default function CandidateApplyWizard({ jobId: propJobId }: CandidateAppl
 
       // 3. Authoritatively load this specific candidate's application or draft
       if (job?.id) {
-        getExistingApplication(activeCandidateKey, job.id)
+        getExistingApplication(activeCandidateKey, job.id, cleanMobile)
           .then(res => {
             if (!isCurrent) return;
             if (res.data && !res.data.is_trashed) {
@@ -244,6 +254,8 @@ export default function CandidateApplyWizard({ jobId: propJobId }: CandidateAppl
                     masterProfile: {
                       ...freshCandidateState.masterProfile,
                       ...(appData.master_profile || {}),
+                      gender: (cachedMaster.gender || freshCandidateState.masterProfile.gender || appData.master_profile?.gender || ''),
+                      aadhaarNumber: (cachedMaster.aadhaarNumber || state.masterProfile.aadhaarNumber || (appData.master_profile?.aadhaarNumber && !appData.master_profile.aadhaarNumber.startsWith('X') ? appData.master_profile.aadhaarNumber : '')),
                       consentGiven: false, // Mandatory: Keep unclicked/unchecked by default on Step 1
                       mobile: cleanMobile,
                     },
@@ -364,13 +376,23 @@ export default function CandidateApplyWizard({ jobId: propJobId }: CandidateAppl
       if (field === 'gender' && !value && prev.masterProfile.gender) {
         return prev;
       }
-      return {
+      const updated = {
         ...prev,
         masterProfile: {
           ...prev.masterProfile,
           [field]: value,
         },
       };
+
+      // Persist to session cache so user input is never lost on refresh
+      try {
+        const cleanMobile = (prev.masterProfile.mobile || '').replace(/\D/g, '').slice(-10);
+        if (typeof window !== 'undefined' && cleanMobile) {
+          sessionStorage.setItem(`maha_active_master_profile_${cleanMobile}`, JSON.stringify(updated.masterProfile));
+        }
+      } catch {}
+
+      return updated;
     });
   }, []);
 
