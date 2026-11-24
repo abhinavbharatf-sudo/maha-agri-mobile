@@ -10,6 +10,7 @@ import { sendApplicationSubmittedTemplate } from '../../services/whatsappService
 import { createApplication, upsertCandidateProfile, resolveCandidateApplication } from '../lib/api';
 import { isDummyOtpMode } from '../lib/dummyOtp';
 import { maskAadhaar } from './utils/verhoeff';
+import { getTalukasForDistrict } from '../../data/maharashtraGeography';
 import type { MasterProfileFormData, JobSpecificFormData, PortalStep, FinalDeclarationData } from './types';
 import type { RmsJobPosting } from '../lib/types';
 
@@ -114,6 +115,22 @@ export async function submitCandidateApplication({
         error: `A maximum of ${maxAllowedDistricts} preferred districts may be selected.`,
       };
     }
+
+    // Check duplicate districts
+    const distNames = jobSpecific.preferredDistricts.map(d => d.district?.trim().toLowerCase()).filter(Boolean);
+    const uniqueDistNames = new Set(distNames);
+    if (uniqueDistNames.size !== distNames.length) {
+      return {
+        success: false,
+        applicationId: '',
+        applicationNumber: '',
+        status: '',
+        submittedAt: null,
+        alreadySubmitted: false,
+        error: 'Duplicate preferred districts are not permitted.',
+      };
+    }
+
     for (const distCard of jobSpecific.preferredDistricts) {
       if (isDistrictRecruitment && Array.isArray(distCard.talukas) && distCard.talukas.length > 0) {
         return {
@@ -126,16 +143,51 @@ export async function submitCandidateApplication({
           error: 'Taluka selection is not permitted for District-level positions.',
         };
       }
-      if (!isDistrictRecruitment && Array.isArray(distCard.talukas) && distCard.talukas.length > maxAllowedTalukas) {
-        return {
-          success: false,
-          applicationId: '',
-          applicationNumber: '',
-          status: '',
-          submittedAt: null,
-          alreadySubmitted: false,
-          error: `A maximum of ${maxAllowedTalukas} preferred talukas may be selected per district.`,
-        };
+      if (!isDistrictRecruitment && Array.isArray(distCard.talukas)) {
+        if (distCard.talukas.length > maxAllowedTalukas) {
+          return {
+            success: false,
+            applicationId: '',
+            applicationNumber: '',
+            status: '',
+            submittedAt: null,
+            alreadySubmitted: false,
+            error: `A maximum of ${maxAllowedTalukas} preferred talukas may be selected per district.`,
+          };
+        }
+
+        // Check duplicate talukas within same district
+        const talukaNames = distCard.talukas.map(t => t?.trim().toLowerCase()).filter(Boolean);
+        const uniqueTalukas = new Set(talukaNames);
+        if (uniqueTalukas.size !== talukaNames.length) {
+          return {
+            success: false,
+            applicationId: '',
+            applicationNumber: '',
+            status: '',
+            submittedAt: null,
+            alreadySubmitted: false,
+            error: `Duplicate talukas are not permitted under district "${distCard.district}".`,
+          };
+        }
+
+        // Validate that every selected taluka belongs to its selected district
+        if (distCard.district) {
+          const validTalukas = getTalukasForDistrict(distCard.district);
+          for (const t of distCard.talukas) {
+            if (t && validTalukas.length > 0 && !validTalukas.includes(t)) {
+              return {
+                success: false,
+                applicationId: '',
+                applicationNumber: '',
+                status: '',
+                submittedAt: null,
+                alreadySubmitted: false,
+                error: `Taluka "${t}" does not belong to selected district "${distCard.district}".`,
+              };
+            }
+          }
+        }
       }
     }
   }
