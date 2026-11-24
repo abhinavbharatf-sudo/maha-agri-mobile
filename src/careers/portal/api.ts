@@ -81,6 +81,65 @@ export async function submitCandidateApplication({
   const isFree = Number(job.application_fee_amount ?? 0) === 0;
   const targetStatus = isFree ? 'submitted' : 'payment_pending';
 
+  // Strict Submission Validation: Enforce location preference rules
+  const multLocConfig = job.multiple_locations_config || job.vacancy_allocations?.multiple_locations_config;
+  const isMultipleLocEnabled = Boolean(multLocConfig?.enabled);
+  const maxAllowedDistricts = Math.min(3, Math.max(1, Number(multLocConfig?.maxDistricts || 3)));
+  const maxAllowedTalukas = Math.min(2, Math.max(1, Number(multLocConfig?.maxTalukasPerDistrict || 2)));
+  const isDistrictRecruitment = job.posting_level === 'District-wise' ||
+    job.vacancy_allocations?.posting_level === 'District-wise' ||
+    job.vacancy_level === 'district' ||
+    job.vacancy_allocations?.vacancy_level === 'district';
+
+  if (Array.isArray(jobSpecific.preferredDistricts) && jobSpecific.preferredDistricts.length > 0) {
+    if (!isMultipleLocEnabled && jobSpecific.preferredDistricts.length > 1) {
+      return {
+        success: false,
+        applicationId: '',
+        applicationNumber: '',
+        status: '',
+        submittedAt: null,
+        alreadySubmitted: false,
+        error: 'Multiple preferred posting locations are not permitted for this position.',
+      };
+    }
+    if (isMultipleLocEnabled && jobSpecific.preferredDistricts.length > maxAllowedDistricts) {
+      return {
+        success: false,
+        applicationId: '',
+        applicationNumber: '',
+        status: '',
+        submittedAt: null,
+        alreadySubmitted: false,
+        error: `A maximum of ${maxAllowedDistricts} preferred districts may be selected.`,
+      };
+    }
+    for (const distCard of jobSpecific.preferredDistricts) {
+      if (isDistrictRecruitment && Array.isArray(distCard.talukas) && distCard.talukas.length > 0) {
+        return {
+          success: false,
+          applicationId: '',
+          applicationNumber: '',
+          status: '',
+          submittedAt: null,
+          alreadySubmitted: false,
+          error: 'Taluka selection is not permitted for District-level positions.',
+        };
+      }
+      if (!isDistrictRecruitment && Array.isArray(distCard.talukas) && distCard.talukas.length > maxAllowedTalukas) {
+        return {
+          success: false,
+          applicationId: '',
+          applicationNumber: '',
+          status: '',
+          submittedAt: null,
+          alreadySubmitted: false,
+          error: `A maximum of ${maxAllowedTalukas} preferred talukas may be selected per district.`,
+        };
+      }
+    }
+  }
+
   const safeMasterProfile: MasterProfileFormData = {
     ...masterProfile,
     aadhaarNumber: masterProfile.aadhaarNumber ? maskAadhaar(masterProfile.aadhaarNumber) : undefined,

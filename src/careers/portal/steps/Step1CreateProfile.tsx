@@ -17,6 +17,7 @@ import {
 import { upsertCandidateProfile } from '../../lib/api';
 import type { MasterProfileFormData } from '../types';
 import { calculateAgeWithMonths, getLocalTodayIso } from '../utils/verhoeff';
+import { isSyntheticCandidateName } from '../CandidateApplyWizard';
 
 interface Step1CreateProfileProps {
   data: MasterProfileFormData;
@@ -91,7 +92,7 @@ export default function Step1CreateProfile({
     switch (field) {
       case 'fullName': {
         const trimmed = (value || '').trim();
-        if (!trimmed) {
+        if (!trimmed || isSyntheticCandidateName(trimmed)) {
           return 'Full name is required. Must match name on Aadhaar Card.';
         }
         if (/[\u0900-\u097F]/.test(trimmed)) {
@@ -497,7 +498,7 @@ export default function Step1CreateProfile({
                 ref={fieldRefs.fullName}
                 type="text"
                 placeholder="E.G. RAMESH SAKHARAM PATIL"
-                value={data.fullName || ''}
+                value={!isSyntheticCandidateName(data.fullName) ? data.fullName : ''}
                 onChange={e => handleFieldChange('fullName', e.target.value)}
                 aria-invalid={Boolean(errors.fullName)}
                 aria-describedby={errors.fullName ? 'fullName-error' : 'fullName-hint'}
