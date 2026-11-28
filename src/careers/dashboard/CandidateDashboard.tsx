@@ -1299,19 +1299,19 @@ export default function CandidateDashboard() {
           </div>
 
           {/* Expand helper when more than 3 applications exist */}
-          {!loading && applications.length > 3 && (
+          {!loading && sortedDashboardApplications.length > 3 && (
             <div className="flex items-center justify-between text-xs text-slate-600 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200">
               <span className="text-[11px]">
                 {showAllApplications
-                  ? `Showing all ${applications.length} applications`
-                  : `Showing latest 3 of ${applications.length} applications`}
+                  ? `Showing all ${sortedDashboardApplications.length} application${sortedDashboardApplications.length === 1 ? '' : 's'}`
+                  : `Showing latest 3 of ${sortedDashboardApplications.length} applications`}
               </span>
               <button
                 type="button"
                 onClick={() => setShowAllApplications(!showAllApplications)}
                 className="font-bold text-emerald-700 hover:text-emerald-900 transition-colors text-[11px]"
               >
-                {showAllApplications ? 'Show fewer ↑' : `Show all ${applications.length} applications ↓`}
+                {showAllApplications ? 'Collapse list ↑' : `Show all ${sortedDashboardApplications.length} applications ↓`}
               </button>
             </div>
           )}
