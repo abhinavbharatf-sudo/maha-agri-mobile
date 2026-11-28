@@ -187,6 +187,16 @@ export default function MyApplications() {
 
   return (
     <div className="space-y-5">
+      {/* ── Back to Dashboard Navigation ────────────────────────────────────── */}
+      <div className="flex items-center justify-between pb-1">
+        <Link
+          to="/candidate/dashboard"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-800 transition-all duration-200 hover:-translate-x-0.5 group"
+        >
+          <span className="transition-transform duration-200 group-hover:-translate-x-1">←</span> Back to Dashboard
+        </Link>
+      </div>
+
       {/* ── Flash Message / Success Notification ────────────────────────────── */}
       {flashMessage && (
         <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 text-xs sm:text-sm font-semibold flex items-center justify-between gap-3 shadow-xs animate-in fade-in">

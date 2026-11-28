@@ -1,7 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+
+function findFile(relPath) {
+  const p1 = resolve(relPath);
+  if (existsSync(p1)) return p1;
+  const p2 = resolve('project', relPath);
+  if (existsSync(p2)) return p2;
+  const stripped = relPath.replace(/^project[/\\]/, '');
+  const p3 = resolve(stripped);
+  if (existsSync(p3)) return p3;
+  return p1;
+}
 
 function isSyntheticCandidateName(name) {
   if (!name || typeof name !== 'string') return true;
@@ -14,16 +25,16 @@ function isSyntheticCandidateName(name) {
 }
 
 test('Surgical Verification: Candidate Name Prefill & HR Location Preference', async (t) => {
-  const wizardPath = resolve('project/src/careers/portal/CandidateApplyWizard.tsx');
+  const wizardPath = findFile('project/src/careers/portal/CandidateApplyWizard.tsx');
   const wizardSource = readFileSync(wizardPath, 'utf8');
 
-  const step1Path = resolve('project/src/careers/portal/steps/Step1CreateProfile.tsx');
+  const step1Path = findFile('project/src/careers/portal/steps/Step1CreateProfile.tsx');
   const step1Source = readFileSync(step1Path, 'utf8');
 
-  const hrManagerPath = resolve('project/src/careers/admin/components/HRLocationAndVacancyManager.tsx');
+  const hrManagerPath = findFile('project/src/careers/admin/components/HRLocationAndVacancyManager.tsx');
   const hrManagerSource = readFileSync(hrManagerPath, 'utf8');
 
-  const apiPath = resolve('project/src/careers/portal/api.ts');
+  const apiPath = findFile('project/src/careers/portal/api.ts');
   const apiSource = readFileSync(apiPath, 'utf8');
 
   await t.test('1. Synthetic candidate name detection helper works accurately', () => {

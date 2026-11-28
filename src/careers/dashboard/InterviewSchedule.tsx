@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 import {
   Calendar,
   Clock,
@@ -105,6 +105,34 @@ function getHoursUntilSlot(slotDate?: string | null, slotTime?: string | null): 
     return diffMs / (1000 * 60 * 60);
   } catch {
     return 999;
+  }
+}
+
+/**
+ * Validates that an interview link is genuine and ready to join,
+ * rejecting bare domains (e.g. https://meet.google.com/ without room code)
+ */
+function isValidMeetingUrl(rawUrl: string | null | undefined): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) return false;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    // For Google Meet: must have a meeting code path (e.g. /abc-defg-hij), not just meet.google.com or meet.google.com/
+    if (host.includes('meet.google.com')) {
+      const path = parsed.pathname.replace(/^\/+|\/+$/g, '');
+      return path.length >= 3;
+    }
+    // For Zoom / Teams / Webex: must have a meeting or room path
+    if (host.includes('zoom.us') || host.includes('teams.microsoft.com') || host.includes('webex.com')) {
+      const path = parsed.pathname.replace(/^\/+|\/+$/g, '');
+      return path.length >= 3;
+    }
+    // For other valid URLs: must have a non-root path or search query
+    return parsed.pathname.replace(/^\/+|\/+$/g, '').length > 0 || parsed.search.length > 1;
+  } catch {
+    return false;
   }
 }
 
@@ -467,7 +495,7 @@ export default function InterviewSchedule() {
 
   if (loading) {
     return (
-      <div className="space-y-4 max-w-4xl mx-auto">
+      <div className="space-y-4 max-w-5xl mx-auto">
         <div className="h-16 bg-white animate-pulse rounded-2xl border border-slate-200" />
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           {[1, 2, 3, 4].map(i => (
@@ -480,11 +508,19 @@ export default function InterviewSchedule() {
   }
 
   return (
-    <div className="space-y-5 max-w-4xl mx-auto pb-10">
+    <div className="space-y-6 max-w-5xl mx-auto font-sans text-slate-900 pb-12">
 
       {/* ── 1. PAGE HEADER & TITLE ────────────────────────────────────────── */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/90 shadow-2xs">
         <div>
+          <div className="flex items-center gap-2 mb-2">
+            <Link
+              to="/candidate/dashboard"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 hover:text-slate-800 transition-colors"
+            >
+              ← Back to Dashboard
+            </Link>
+          </div>
           <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-blue-50 text-blue-800 border border-blue-200 mb-1.5">
             <Sparkles className="w-3 h-3 text-blue-600" />
             <span>MAHA-AGRI CANDIDATE RECRUITMENT</span>
@@ -572,7 +608,9 @@ export default function InterviewSchedule() {
             <span className="text-xl sm:text-2xl font-black text-[#102a43]">
               {metrics.upcomingCount}
             </span>
-            <span className="text-[11px] text-slate-500 font-medium">Interviews</span>
+            <span className="text-[11px] text-slate-500 font-medium">
+              {metrics.upcomingCount === 1 ? 'Interview' : 'Interviews'}
+            </span>
           </div>
         </div>
 
@@ -585,7 +623,9 @@ export default function InterviewSchedule() {
             <span className="text-xl sm:text-2xl font-black text-emerald-950">
               {metrics.confirmedCount}
             </span>
-            <span className="text-[11px] text-emerald-700 font-medium">Bookings</span>
+            <span className="text-[11px] text-emerald-700 font-medium">
+              {metrics.confirmedCount === 1 ? 'Booking' : 'Bookings'}
+            </span>
           </div>
         </div>
 
@@ -672,12 +712,13 @@ export default function InterviewSchedule() {
             const configuredDuration = resolveConfiguredInterviewDuration(slot, application);
             const isPastGrace = isSlotPastGracePeriod(slotDate, slotTime, configuredDuration);
 
-            // Authorized Meeting Link
-            const authorizedMeetLink = (
+            // Authorized Meeting Link (Strictly validated for genuine room code)
+            const rawMeetLink = (
               booking.google_meet_link ||
               (booking as any).meeting_url ||
               (slot?.location_or_link && slot.location_or_link.startsWith('http') ? slot.location_or_link : null)
             );
+            const authorizedMeetLink = isValidMeetingUrl(rawMeetLink) ? rawMeetLink.trim() : null;
 
             // Reschedule Request status for this application
             const pendingReschedule = rescheduleRequests.find(
@@ -738,35 +779,63 @@ export default function InterviewSchedule() {
                       </div>
                     )}
 
-                    {/* Canonical Lifecycle Badge */}
-                    <span
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${lifecycle.statusBadgeClass.bg} ${lifecycle.statusBadgeClass.text} ${lifecycle.statusBadgeClass.border}`}
-                    >
-                      {lifecycle.isCompleted ? (
-                        <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                      ) : lifecycle.isNoShow ? (
-                        <ShieldAlert className="w-3 h-3 text-rose-600" />
-                      ) : (
-                        <Calendar className="w-3 h-3 text-blue-600" />
-                      )}
-                      <span>{lifecycle.displayLabel}</span>
-                    </span>
+                    {/* Canonical Harmonized Interview Status Badge */}
+                    {(() => {
+                      const isSelected = application?.final_selection_status === 'selected' || application?.status === 'selected';
+                      const isRejected = application?.final_selection_status === 'rejected' || application?.status === 'rejected';
+                      const isOnHold = application?.final_selection_status === 'on_hold' || application?.status === 'under_review' || application?.status === 'wait_list';
+
+                      let displayStatusLabel = lifecycle.displayLabel;
+                      let badgeClass = lifecycle.statusBadgeClass;
+                      let StatusIcon = Calendar;
+                      let iconColor = 'text-blue-600';
+
+                      if (isSelected) {
+                        displayStatusLabel = 'Interview Selected';
+                        badgeClass = { bg: 'bg-emerald-50', text: 'text-emerald-700', border: 'border-emerald-200' };
+                        StatusIcon = CheckCircle2;
+                        iconColor = 'text-emerald-600';
+                      } else if (isRejected) {
+                        displayStatusLabel = 'Interview Rejected';
+                        badgeClass = { bg: 'bg-rose-50', text: 'text-rose-700', border: 'border-rose-200' };
+                        StatusIcon = ShieldAlert;
+                        iconColor = 'text-rose-600';
+                      } else if (isOnHold) {
+                        displayStatusLabel = 'Interview On Hold';
+                        badgeClass = { bg: 'bg-amber-50', text: 'text-amber-800', border: 'border-amber-200' };
+                        StatusIcon = Clock;
+                        iconColor = 'text-amber-600';
+                      } else if (lifecycle.isCompleted || lifecycle.isPresentAwaiting || booking.attendance_status === 'present') {
+                        displayStatusLabel = 'Interview Review in Progress';
+                        badgeClass = { bg: 'bg-teal-50', text: 'text-teal-800', border: 'border-teal-200' };
+                        StatusIcon = CheckCircle2;
+                        iconColor = 'text-teal-600';
+                      } else if (isPastGrace && booking.attendance_status === 'booked') {
+                        displayStatusLabel = 'Attendance Verification Pending';
+                        badgeClass = { bg: 'bg-amber-50', text: 'text-amber-800', border: 'border-amber-300' };
+                        StatusIcon = Clock;
+                        iconColor = 'text-amber-600';
+                      } else if (booking.attendance_status === 'booked') {
+                        displayStatusLabel = 'Interview Scheduled';
+                        badgeClass = { bg: 'bg-blue-50', text: 'text-blue-700', border: 'border-blue-200' };
+                        StatusIcon = Calendar;
+                        iconColor = 'text-blue-600';
+                      }
+
+                      return (
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${badgeClass.bg} ${badgeClass.text} ${badgeClass.border}`}
+                        >
+                          <StatusIcon className={`w-3 h-3 ${iconColor}`} />
+                          <span>{displayStatusLabel}</span>
+                        </span>
+                      );
+                    })()}
                   </div>
                 </div>
 
                 {/* ── CARD DETAILS GRID (IN IST) ── */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5 text-xs">
-                  {/* Candidate Name */}
-                  <div className="p-2.5 bg-slate-50/70 rounded-xl border border-slate-100">
-                    <span className="text-[10px] font-bold uppercase text-slate-400 block mb-0.5">
-                      Candidate
-                    </span>
-                    <span className="font-bold text-[#102a43] flex items-center gap-1.5">
-                      <User className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                      <span className="truncate">{candidateName}</span>
-                    </span>
-                  </div>
-
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
                   {/* Interview Date */}
                   <div className="p-2.5 bg-emerald-50/50 rounded-xl border border-emerald-100/80">
                     <span className="text-[10px] font-bold uppercase text-emerald-800 block mb-0.5">
@@ -785,7 +854,7 @@ export default function InterviewSchedule() {
                     </span>
                     <span className="font-mono font-extrabold text-emerald-950 flex items-center gap-1.5">
                       <Clock className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                      <span>{formatSlotTime12h(slotTime) || slotTime || '10:00 AM'}</span>
+                      <span>{`${formatSlotTime12h(slotTime) || slotTime || '10:00 AM'} IST`}</span>
                     </span>
                   </div>
 
@@ -808,6 +877,26 @@ export default function InterviewSchedule() {
                       )}
                     </span>
                   </div>
+
+                  {/* Attendance Status (Separate Field) */}
+                  <div className="p-2.5 bg-slate-50/70 rounded-xl border border-slate-100">
+                    <span className="text-[10px] font-bold uppercase text-slate-400 block mb-0.5">
+                      Attendance Status
+                    </span>
+                    <span className="font-bold text-slate-800 flex items-center gap-1.5">
+                      <CheckCircle2 className={`w-3.5 h-3.5 shrink-0 ${
+                        booking.attendance_status === 'present' ? 'text-emerald-600' :
+                        booking.attendance_status === 'absent' ? 'text-rose-600' : 'text-amber-600'
+                      }`} />
+                      <span className="truncate">
+                        {booking.attendance_status === 'present'
+                          ? 'Present'
+                          : booking.attendance_status === 'absent'
+                          ? 'Absent'
+                          : 'Pending Verification'}
+                      </span>
+                    </span>
+                  </div>
                 </div>
 
                 {/* ── 6. DEDICATED JOIN INTERVIEW LINK SECTION ── */}
@@ -822,10 +911,15 @@ export default function InterviewSchedule() {
                       </h4>
                     </div>
 
-                    {authorizedMeetLink && (
+                    {authorizedMeetLink ? (
                       <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
                         <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
                         <span>Link Published &amp; Active</span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                        <Clock className="w-3 h-3 text-amber-600" />
+                        <span>Meeting Link Pending / Not Published</span>
                       </span>
                     )}
                   </div>
@@ -982,7 +1076,7 @@ export default function InterviewSchedule() {
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
                   <div className="text-[11px] text-slate-500 font-medium">
                     {booking.reschedule_count > 0 ? (
-                      <span>Rescheduled: <strong>{booking.reschedule_count}</strong> time(s)</span>
+                      <span>Rescheduled: <strong>{booking.reschedule_count}</strong> {booking.reschedule_count === 1 ? 'time' : 'times'}</span>
                     ) : (
                       <span>Initial Booking Confirmed</span>
                     )}

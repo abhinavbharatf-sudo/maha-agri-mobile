@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Award, Download, Calendar, Briefcase, ExternalLink, CheckCircle2,
@@ -191,19 +192,45 @@ export default function AppointmentLetters() {
 
   if (letters.length === 0) {
     return (
-      <div className="bg-white rounded-2xl border border-primary-100 p-12 text-center">
-        <Award className="w-12 h-12 text-primary-200 mx-auto mb-3" />
-        <p className="font-bold text-primary-600 text-lg mb-2">No Appointment Letters</p>
-        <p className="text-primary-500 text-sm">Your appointment letters will appear here once issued by HR.</p>
+      <div className="bg-white rounded-3xl border border-slate-200 p-8 sm:p-12 text-center max-w-2xl mx-auto space-y-4 shadow-xs">
+        <div className="w-14 h-14 rounded-2xl bg-amber-50 text-amber-700 flex items-center justify-center mx-auto border border-amber-200">
+          <Award className="w-8 h-8" />
+        </div>
+        <div className="space-y-1.5">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 bg-amber-100 px-3 py-1 rounded-full">
+            Sequential Workflow Notice
+          </span>
+          <h3 className="font-black text-slate-900 text-lg pt-2">No Appointment Letters Issued Yet</h3>
+          <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
+            Under MAHA-AGRI recruitment regulations, <strong>Provisional Call Letters (Stage 6)</strong> are issued only after passing your Interview and receiving HR Document Verification approval. <strong>Final Joining Letters (Stage 9)</strong> are issued upon completion of Training & Induction.
+          </p>
+        </div>
+        <div className="pt-2">
+          <Link
+            to="/candidate/dashboard"
+            className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-white text-xs font-bold transition-all shadow-xs"
+          >
+            Check Recruitment Journey Status
+          </Link>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-6 max-w-5xl mx-auto font-sans text-slate-900 pb-12">
+      {/* Back to Dashboard */}
+      <div className="flex items-center justify-between">
+        <Link
+          to="/candidate/dashboard"
+          className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 hover:text-slate-800 transition-colors"
+        >
+          ← Back to Dashboard
+        </Link>
+      </div>
       <div className="flex items-center gap-2 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800">
         <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
-        <p><strong>{letters.length}</strong> Appointment Letter(s) available. Review terms, digitally sign, and complete onboarding fee payment.</p>
+        <p><strong>{letters.length}</strong> {letters.length === 1 ? 'Appointment Letter' : 'Appointment Letters'} available. Review terms, digitally sign, and complete onboarding fee payment.</p>
       </div>
 
       <div className="space-y-3">
@@ -213,6 +240,8 @@ export default function AppointmentLetters() {
           const isExpired = letter.signature_status === 'expired';
           const isPaymentPending = isSigned && letter.onboarding_payment_status === 'pending';
           const isPaymentCompleted = letter.onboarding_payment_status === 'completed';
+          const isPaymentWaived = letter.onboarding_payment_status === 'waived';
+          const isPaymentNotApplicable = letter.onboarding_payment_status === 'not_applicable';
 
           return (
             <motion.div key={letter.id}
@@ -232,13 +261,28 @@ export default function AppointmentLetters() {
                     <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider ${
                       isProvisional ? 'bg-indigo-50 text-indigo-700 border border-indigo-200' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                     }`}>
-                      {letter.letter_type} Letter
+                      {isProvisional ? 'Provisional Call Letter' : 'Final Joining Letter'}
                     </span>
                     <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
                       isSigned ? 'bg-green-100 text-green-800' : isExpired ? 'bg-red-100 text-red-800' : 'bg-amber-100 text-amber-800'
                     }`}>
                       {isSigned ? 'Digitally Signed' : isExpired ? 'Expired' : 'Awaiting Digital Signature'}
                     </span>
+                    {isProvisional && (
+                      <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                        isPaymentCompleted ? 'bg-emerald-100 text-emerald-800' :
+                        isPaymentWaived ? 'bg-purple-100 text-purple-800' :
+                        isPaymentNotApplicable ? 'bg-slate-100 text-slate-700' :
+                        isPaymentPending ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600'
+                      }`}>
+                        Onboarding Fee: {
+                          isPaymentCompleted ? 'Paid' :
+                          isPaymentWaived ? 'Fee Waived' :
+                          isPaymentNotApplicable ? 'Not Applicable' :
+                          isPaymentPending ? 'Payment Required' : 'Not Set'
+                        }
+                      </span>
+                    )}
                   </div>
 
                   <p className="font-mono text-xs text-primary-500 mb-2">{letter.letter_number}</p>
@@ -313,6 +357,30 @@ export default function AppointmentLetters() {
                       >
                         Pay Onboarding Fee
                       </button>
+                    </div>
+                  )}
+
+                  {/* Fee Waived by Administrative Authorization */}
+                  {isPaymentWaived && (
+                    <div className="mt-3 p-3 bg-purple-50 rounded-xl border border-purple-200 text-xs text-purple-900 flex items-center justify-between">
+                      <div className="flex items-center gap-1.5 font-bold">
+                        <ShieldCheck className="w-4 h-4 text-purple-700" /> Onboarding Fee Waived by Administrative Authorization
+                      </div>
+                      <span className="text-xs font-bold text-purple-800 bg-purple-100 px-2 py-0.5 rounded-full">
+                        Fee Waived
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Fee Not Applicable */}
+                  {isPaymentNotApplicable && (
+                    <div className="mt-3 p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs text-slate-800 flex items-center justify-between">
+                      <div className="flex items-center gap-1.5 font-bold">
+                        <ShieldCheck className="w-4 h-4 text-slate-600" /> Onboarding Fee Not Applicable for this Position
+                      </div>
+                      <span className="text-xs font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded-full">
+                        Not Applicable
+                      </span>
                     </div>
                   )}
 

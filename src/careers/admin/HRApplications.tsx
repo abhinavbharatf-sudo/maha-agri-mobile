@@ -512,7 +512,13 @@ export default function HRApplications() {
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 mb-1.5 flex-wrap">
                       <span className="font-mono text-xs text-primary-400">{app.application_number}</span>
-                      <ApplicationStatusBadge status={app.status} size="sm" />
+                      {(() => {
+                        const isWaitlisted = app.status === 'wait_list' ||
+                          app.final_selection_status === 'wait_list' ||
+                          (app.status === 'under_review' && Boolean(app.final_selection_remarks) && app.final_selection_remarks.includes('[Waitlisted]'));
+                        const displayStatus = isWaitlisted ? 'wait_list' : app.status;
+                        return <ApplicationStatusBadge status={displayStatus} size="sm" />;
+                      })()}
 
                       {viewTab === 'archived' && (
                         <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">

@@ -1,19 +1,22 @@
 import { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { CreditCard, CheckCircle2, AlertCircle, Clock, ExternalLink, IndianRupee, FileCheck, Loader2, ShieldCheck, Zap } from 'lucide-react';
+import { CreditCard, CheckCircle2, AlertCircle, Clock, ExternalLink, IndianRupee, FileCheck, Loader2, ShieldCheck, Zap, Award } from 'lucide-react';
 import { useCandidateAuth } from '../lib/CandidateAuthContext';
-import { getMyApplications, getMyPayments, initiateApplicationPayment } from '../lib/api';
-import type { RmsPayment, RmsPaymentReceipt, RmsApplicationWithDetails } from '../lib/types';
+import { getMyApplications, getMyPayments, initiateApplicationPayment, getMyAllAppointmentLetters } from '../lib/api';
+import type { RmsPayment, RmsPaymentReceipt, RmsApplicationWithDetails, RmsAppointmentLetter } from '../lib/types';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:4000';
 
 const STATUS_CONFIG: Record<string, { label: string; icon: React.ElementType; color: string; bg: string; border: string }> = {
-  pending:   { label: 'Pending Verification', icon: Clock,         color: 'text-amber-700',  bg: 'bg-amber-50',  border: 'border-amber-200' },
-  initiated: { label: 'Initiated',            icon: Clock,         color: 'text-blue-700',   bg: 'bg-blue-50',   border: 'border-blue-200' },
-  success:   { label: 'Paid & Reconciled',    icon: CheckCircle2,  color: 'text-green-700',  bg: 'bg-green-50',  border: 'border-green-200' },
-  failed:    { label: 'Failed',               icon: AlertCircle,   color: 'text-red-700',    bg: 'bg-red-50',    border: 'border-red-200' },
-  refunded:  { label: 'Refunded',             icon: CheckCircle2,  color: 'text-neutral-600',bg: 'bg-neutral-50',border: 'border-neutral-200' },
-  waived:    { label: 'Waived by HR',         icon: CheckCircle2,  color: 'text-emerald-700',bg: 'bg-emerald-50',border: 'border-emerald-200' },
+  pending:        { label: 'Payment Required',     icon: Clock,         color: 'text-amber-700',   bg: 'bg-amber-50',   border: 'border-amber-200' },
+  initiated:      { label: 'Initiated',            icon: Clock,         color: 'text-blue-700',    bg: 'bg-blue-50',    border: 'border-blue-200' },
+  success:        { label: 'Paid',                 icon: CheckCircle2,  color: 'text-green-700',   bg: 'bg-green-50',   border: 'border-green-200' },
+  completed:      { label: 'Paid',                 icon: CheckCircle2,  color: 'text-green-700',   bg: 'bg-green-50',   border: 'border-green-200' },
+  failed:         { label: 'Failed',               icon: AlertCircle,   color: 'text-red-700',     bg: 'bg-red-50',     border: 'border-red-200' },
+  refunded:       { label: 'Refunded',             icon: CheckCircle2,  color: 'text-neutral-600', bg: 'bg-neutral-50', border: 'border-neutral-200' },
+  waived:         { label: 'Fee Waived',           icon: CheckCircle2,  color: 'text-purple-700',  bg: 'bg-purple-50',  border: 'border-purple-200' },
+  not_applicable: { label: 'Not Applicable',       icon: CheckCircle2,  color: 'text-slate-700',   bg: 'bg-slate-50',   border: 'border-slate-200' },
 };
 
 type PaymentWithRelations = RmsPayment & {
@@ -39,20 +42,47 @@ function loadRazorpayScript(): Promise<boolean> {
 export default function CandidatePayments() {
   const { profile } = useCandidateAuth();
   const [payments, setPayments] = useState<PaymentWithRelations[]>([]);
+  const [applications, setApplications] = useState<RmsApplicationWithDetails[]>([]);
   const [pendingApps, setPendingApps] = useState<RmsApplicationWithDetails[]>([]);
+  const [appointmentLetters, setAppointmentLetters] = useState<RmsAppointmentLetter[]>([]);
   const [loading, setLoading] = useState(true);
   const [processingAppId, setProcessingAppId] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
 
   const loadData = async (candidateId: string) => {
     try {
-      const [payRes, appRes] = await Promise.all([
+      const [payRes, appRes, lettersRes] = await Promise.all([
         getMyPayments(candidateId),
         getMyApplications(candidateId),
+        getMyAllAppointmentLetters(candidateId),
       ]);
-      setPayments((payRes.data ?? []) as PaymentWithRelations[]);
+      const paymentsList = (payRes.data ?? []) as PaymentWithRelations[];
+      setPayments(paymentsList);
       const apps = (appRes.data ?? []) as RmsApplicationWithDetails[];
-      setPendingApps(apps.filter(a => a.status === 'payment_pending' || a.status === 'onboarding_pending'));
+      setApplications(apps);
+      const letters = (lettersRes.data ?? []) as RmsAppointmentLetter[];
+      setAppointmentLetters(letters);
+
+      // Filter truly pending obligations
+      const filteredPending = apps.filter(a => {
+        const hasAppFee = Number(a.job_posting?.application_fee_amount ?? 0) > 0;
+        if (a.status === 'payment_pending' || (hasAppFee && !['draft', 'rejected', 'withdrawn', 'cancelled'].includes(a.status))) {
+          const appPaid = paymentsList.some(p => p.application_id === a.id && p.payment_type === 'application_fee' && (p.status === 'success' || (p as any).payment_status === 'completed'));
+          if (!appPaid && hasAppFee) return true;
+        }
+        if (a.status === 'onboarding_pending') {
+          const letter = letters.find(l => l.application_id === a.id && l.letter_type === 'provisional');
+          if (letter) {
+            if (letter.onboarding_payment_status === 'waived' || letter.onboarding_payment_status === 'not_applicable' || letter.onboarding_payment_status === 'completed') {
+              return false;
+            }
+          }
+          const onboardPaid = paymentsList.some(p => p.application_id === a.id && p.payment_type === 'onboarding_fee' && (p.status === 'success' || (p as any).payment_status === 'completed'));
+          return !onboardPaid;
+        }
+        return false;
+      });
+      setPendingApps(filteredPending);
     } finally {
       setLoading(false);
     }
@@ -209,7 +239,7 @@ export default function CandidatePayments() {
 
   if (loading) {
     return (
-      <div className="space-y-3">
+      <div className="space-y-4 max-w-5xl mx-auto pb-12">
         {[1, 2, 3].map(i => (
           <div key={i} className="h-20 bg-white animate-pulse rounded-xl border border-primary-100" />
         ))}
@@ -218,13 +248,33 @@ export default function CandidatePayments() {
   }
 
   const hasAnyRecords = payments.length > 0 || pendingApps.length > 0;
+  const exemptApps = applications.filter(a => Number(a.job_posting?.application_fee_amount ?? 0) === 0);
 
   if (!hasAnyRecords) {
     return (
-      <div className="bg-white rounded-2xl border border-primary-100 p-12 text-center">
-        <CreditCard className="w-12 h-12 text-primary-200 mx-auto mb-3" />
-        <p className="font-bold text-primary-600 text-lg mb-2">No Payment Records</p>
-        <p className="text-primary-500 text-sm">Your application and onboarding fee payments will appear here.</p>
+      <div className="space-y-6 max-w-5xl mx-auto font-sans text-slate-900 pb-12">
+        {exemptApps.length > 0 && (
+          <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-5 sm:p-6 shadow-xs">
+            <div className="flex items-start gap-3.5">
+              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+              <div>
+                <h3 className="font-bold text-emerald-950 text-sm">Application Fee Exempt</h3>
+                <p className="text-xs text-emerald-800 mt-1 leading-relaxed">
+                  The application fee for your applied position{exemptApps.length > 1 ? 's' : ''} ({exemptApps.map(a => a.job_posting?.title || 'Applied Position').join(', ')}) is ₹0 (Exempt). No application fee payment is required.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+        <div className="bg-white rounded-2xl border border-primary-100 p-6 sm:p-8 text-center">
+          <CreditCard className="w-10 h-10 text-primary-200 mx-auto mb-2.5" />
+          <p className="font-bold text-primary-600 text-base sm:text-lg mb-1.5">No Pending Payment Obligations</p>
+          <p className="text-primary-500 text-xs sm:text-sm max-w-md mx-auto">
+            {exemptApps.length > 0
+              ? 'Your active applications are fee-exempt. Future onboarding fee records (if applicable) will appear here.'
+              : 'Your application and onboarding fee payments will appear here.'}
+          </p>
+        </div>
       </div>
     );
   }
@@ -233,7 +283,16 @@ export default function CandidatePayments() {
   const totalPending = payments.filter(p => p.status === 'pending').length + pendingApps.length;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6 max-w-5xl mx-auto font-sans text-slate-900 pb-12">
+      {/* Back to Dashboard */}
+      <div className="flex items-center justify-between">
+        <Link
+          to="/candidate/dashboard"
+          className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 hover:text-slate-800 transition-colors"
+        >
+          ← Back to Dashboard
+        </Link>
+      </div>
       {/* Alert banner */}
       {actionMessage && (
         <div
@@ -280,8 +339,13 @@ export default function CandidatePayments() {
             </h3>
           </div>
           {pendingApps.map(app => {
-            const fee = Number(app.job_posting?.application_fee_amount ?? 0);
-            const matchingPayment = payments.find(p => p.application_id === app.id);
+            const isOnboarding = app.status === 'onboarding_pending';
+            const feeType = isOnboarding ? 'Onboarding Fee' : 'Application Fee';
+            const matchingLetter = appointmentLetters.find(l => l.application_id === app.id && l.letter_type === 'provisional');
+            const fee = isOnboarding
+              ? Number(matchingLetter?.onboarding_payment_amount ?? 2000)
+              : Number(app.job_posting?.application_fee_amount ?? 0);
+            const matchingPayment = payments.find(p => p.application_id === app.id && (isOnboarding ? p.payment_type === 'onboarding_fee' : p.payment_type === 'application_fee'));
             const isProcessing = processingAppId === app.id;
 
             return (
@@ -298,7 +362,7 @@ export default function CandidatePayments() {
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between gap-2 flex-wrap mb-1">
                       <span className="font-bold text-primary-900 text-base">
-                        Application Fee — {app.job_posting?.title ?? 'Recruitment Position'}
+                        {feeType} — {app.job_posting?.title ?? 'Recruitment Position'}
                       </span>
                       <span className="text-lg font-black text-amber-800">
                         ₹{fee.toLocaleString('en-IN')}
@@ -308,7 +372,7 @@ export default function CandidatePayments() {
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-primary-500 mb-2">
                       <span className="font-mono">App No: {app.application_number}</span>
                       <span className="font-semibold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full">
-                        Payment Pending
+                        Payment Required
                       </span>
                       {matchingPayment && (
                         <span className="font-mono text-primary-600 bg-primary-100/70 px-2 py-0.5 rounded-full">
@@ -318,7 +382,9 @@ export default function CandidatePayments() {
                     </div>
 
                     <p className="text-xs text-amber-800 bg-amber-100/70 p-2.5 rounded-lg border border-amber-200/60 mb-4">
-                      Your application has been registered with number <strong>{app.application_number}</strong>. Complete online payment via Razorpay UPI, Net Banking, or Card to activate your candidature and unlock interview slot selection.
+                      {isOnboarding
+                        ? 'Under MAHA-AGRI regulations, the onboarding verification fee must be completed following provisional call letter signature to unlock Stage 8 (Training & Induction).'
+                        : 'Your application has been registered with number ' + app.application_number + '. Complete online payment via Razorpay UPI, Net Banking, or Card to activate your candidature and unlock interview slot selection.'}
                     </p>
 
                     <div className="flex flex-wrap items-center gap-3">
@@ -356,6 +422,50 @@ export default function CandidatePayments() {
               </motion.div>
             );
           })}
+        </div>
+      )}
+
+      {/* Administrative Fee Waivers & Exemptions (if any) */}
+      {appointmentLetters.filter(l => l.onboarding_payment_status === 'waived' || l.onboarding_payment_status === 'not_applicable').length > 0 && (
+        <div className="space-y-3">
+          <div className="flex items-center gap-2">
+            <Award className="w-4 h-4 text-purple-700" />
+            <h3 className="text-xs font-bold text-primary-700 uppercase tracking-wider">
+              Fee Waivers & Exemptions
+            </h3>
+          </div>
+          {appointmentLetters
+            .filter(l => l.onboarding_payment_status === 'waived' || l.onboarding_payment_status === 'not_applicable')
+            .map(letter => {
+              const isWaived = letter.onboarding_payment_status === 'waived';
+              return (
+                <div
+                  key={letter.id}
+                  className="bg-purple-50/50 rounded-xl border-2 border-purple-200 p-4 shadow-xs flex items-center justify-between gap-4"
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-lg bg-purple-100 text-purple-700 flex items-center justify-center shrink-0">
+                      <ShieldCheck className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <p className="font-bold text-slate-900 text-sm">
+                        Onboarding Fee — {letter.letter_number}
+                      </p>
+                      <p className="text-xs text-purple-800 mt-0.5">
+                        {isWaived
+                          ? 'Fee Waived by administrative authorization. No payment transaction required.'
+                          : 'Onboarding fee not applicable for this position category.'}
+                      </p>
+                    </div>
+                  </div>
+                  <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${
+                    isWaived ? 'bg-purple-100 text-purple-800 border border-purple-300' : 'bg-slate-100 text-slate-700 border border-slate-300'
+                  }`}>
+                    {isWaived ? 'Fee Waived' : 'Not Applicable'}
+                  </span>
+                </div>
+              );
+            })}
         </div>
       )}
 

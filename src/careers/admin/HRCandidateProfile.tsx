@@ -273,7 +273,13 @@ export default function HRCandidateProfile({ applicationId, onClose, onStatusCha
                   <h2 className="text-base font-bold text-primary-900">
                     {String(candidate?.full_name ?? 'Candidate')}
                   </h2>
-                  {app && <ApplicationStatusBadge status={app.status} size="sm" />}
+                  {app && (() => {
+                    const isWaitlisted = app.status === 'wait_list' ||
+                      app.final_selection_status === 'wait_list' ||
+                      (app.status === 'under_review' && Boolean(app.final_selection_remarks) && app.final_selection_remarks.includes('[Waitlisted]'));
+                    const displayStatus = isWaitlisted ? 'wait_list' : app.status;
+                    return <ApplicationStatusBadge status={displayStatus} size="sm" />;
+                  })()}
                 </div>
                 <div className="flex items-center gap-3 mt-1 flex-wrap text-xs text-primary-500">
                   <span className="font-mono">{app?.application_number}</span>

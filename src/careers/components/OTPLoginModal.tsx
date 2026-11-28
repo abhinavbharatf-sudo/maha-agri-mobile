@@ -343,7 +343,7 @@ export default function OTPLoginModal({ isOpen, onClose, onSuccess, title, subti
                       <label className="block text-sm font-semibold text-primary-800 mb-3">
                         Enter 6-digit OTP
                       </label>
-                      <div className="flex gap-2 justify-center" onPaste={handleOtpPaste}>
+                      <div className="flex gap-2 sm:gap-2.5 justify-center mx-auto max-w-xs" onPaste={handleOtpPaste}>
                         {otp.map((digit, i) => (
                           <input
                             key={i}
@@ -354,7 +354,7 @@ export default function OTPLoginModal({ isOpen, onClose, onSuccess, title, subti
                             value={digit}
                             onChange={e => handleOtpChange(i, e.target.value)}
                             onKeyDown={e => handleOtpKeyDown(i, e)}
-                            className={`w-12 h-14 text-center text-xl font-bold border-2 rounded-xl transition-all focus:outline-none ${
+                            className={`w-10 sm:w-11 h-12 sm:h-13 text-center text-xl font-bold border-2 rounded-xl transition-all focus:outline-none ${
                               digit
                                 ? 'border-primary-600 bg-primary-50 text-primary-900'
                                 : 'border-primary-200 focus:border-primary-500'

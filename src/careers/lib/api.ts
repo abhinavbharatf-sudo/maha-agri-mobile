@@ -1451,6 +1451,139 @@ export async function getMyTraining(applicationId: string) {
   return { data: data as (RmsTrainingAllocation & { batch?: RmsTrainingBatch }) | null, error };
 }
 
+export async function listAllTrainingBatches(options?: { status?: string; search?: string }): Promise<{ data: RmsTrainingBatch[]; error: any }> {
+  let query = supabase
+    .from('rms_training_batches')
+    .select('*')
+    .order('created_at', { ascending: false });
+
+  if (options?.status && options.status !== 'ALL') {
+    query = query.eq('status', options.status.toLowerCase());
+  }
+
+  const { data, error } = await query;
+  return { data: (data ?? []) as RmsTrainingBatch[], error };
+}
+
+export async function createTrainingBatch(batch: {
+  title: string;
+  mode: 'online' | 'offline' | 'hybrid';
+  start_date?: string | null;
+  end_date?: string | null;
+  trainer_name?: string | null;
+  location_or_link?: string | null;
+  capacity?: number;
+}): Promise<{ data: RmsTrainingBatch | null; error: any }> {
+  const { data, error } = await supabase
+    .from('rms_training_batches')
+    .insert([
+      {
+        ...batch,
+        status: 'scheduled',
+        enrolled_count: 0,
+      }
+    ])
+    .select()
+    .single();
+
+  return { data: data as RmsTrainingBatch | null, error };
+}
+
+export async function updateTrainingBatch(
+  batchId: string,
+  updates: Partial<Pick<RmsTrainingBatch, 'title' | 'mode' | 'start_date' | 'end_date' | 'trainer_name' | 'location_or_link' | 'capacity' | 'status'>>
+): Promise<{ data: RmsTrainingBatch | null; error: any }> {
+  const { data, error } = await supabase
+    .from('rms_training_batches')
+    .update(updates)
+    .eq('id', batchId)
+    .select()
+    .single();
+
+  return { data: data as RmsTrainingBatch | null, error };
+}
+
+export async function getBatchAllocations(batchId: string): Promise<{ data: any[]; error: any }> {
+  const { data, error } = await supabase
+    .from('rms_training_allocations')
+    .select(`
+      *,
+      application:rms_applications(
+        id,
+        application_number,
+        status,
+        candidate:rms_candidate_profiles(id, candidate_id, full_name, mobile),
+        job_posting:rms_job_postings(id, title)
+      )
+    `)
+    .eq('training_batch_id', batchId)
+    .order('allocated_at', { ascending: false });
+
+  return { data: (data ?? []) as any[], error };
+}
+
+export async function updateAllocationStatus(
+  allocationId: string,
+  completionStatus: 'pending' | 'in_progress' | 'completed' | 'absent'
+): Promise<{ data: any; error: any }> {
+  const isCompleted = completionStatus === 'completed';
+  const { data, error } = await supabase
+    .from('rms_training_allocations')
+    .update({
+      completion_status: completionStatus,
+      completed_at: isCompleted ? new Date().toISOString() : null,
+    })
+    .eq('id', allocationId)
+    .select()
+    .single();
+
+  return { data, error };
+}
+
+export async function listEligibleCandidatesForTraining(): Promise<{ data: any[]; error: any }> {
+  const { data, error } = await supabase
+    .from('rms_appointment_letters')
+    .select(`
+      application_id,
+      letter_number,
+      signature_status,
+      onboarding_payment_status,
+      application:rms_applications(
+        id,
+        application_number,
+        status,
+        candidate:rms_candidate_profiles(id, candidate_id, full_name, mobile),
+        job_posting:rms_job_postings(id, title)
+      )
+    `)
+    .eq('signature_status', 'signed')
+    .in('onboarding_payment_status', ['completed', 'waived', 'not_applicable']);
+
+  return { data: (data ?? []) as any[], error };
+}
+
+export async function allocateCandidateToTrainingBatch(
+  applicationId: string,
+  batchId: string,
+  allocatedByUserId?: string
+): Promise<{ data: any; error: any }> {
+  const { data, error } = await supabase
+    .from('rms_training_allocations')
+    .insert([
+      {
+        application_id: applicationId,
+        training_batch_id: batchId,
+        allocated_by: allocatedByUserId || null,
+        completion_status: 'in_progress',
+        allocated_at: new Date().toISOString(),
+      }
+    ])
+    .select()
+    .single();
+
+  return { data, error };
+}
+
 // ===== Appointment Letters =====
 export async function getMyAppointmentLetter(applicationId: string) {
   const { data, error } = await supabase
@@ -2146,7 +2279,23 @@ export async function listApplicationsForHR(filters?: {
     results = results.filter(a => !!a.is_trashed);
   }
 
-  if (filters?.status) results = results.filter(a => a.status === filters.status);
+  if (filters?.status) {
+    if (filters.status === 'wait_list') {
+      results = results.filter(a =>
+        a.status === 'wait_list' ||
+        a.final_selection_status === 'wait_list' ||
+        (a.status === 'under_review' && Boolean(a.final_selection_remarks) && a.final_selection_remarks.includes('[Waitlisted]'))
+      );
+    } else if (filters.status === 'under_review') {
+      results = results.filter(a =>
+        a.status === 'under_review' &&
+        a.final_selection_status !== 'wait_list' &&
+        !(Boolean(a.final_selection_remarks) && a.final_selection_remarks.includes('[Waitlisted]'))
+      );
+    } else {
+      results = results.filter(a => a.status === filters.status);
+    }
+  }
   if (filters?.district) {
     results = results.filter(a => {
       const c = a.candidate as { district?: string } | undefined;
@@ -3628,12 +3777,13 @@ export async function getApplicationEvaluations(applicationId: string): Promise<
 // ── 6. Final Selection Decision ─────────────────────────────
 export async function recordFinalSelection(
   applicationId: string,
-  decision: 'selected' | 'rejected' | 'on_hold',
+  decision: 'selected' | 'rejected' | 'wait_list' | 'waitlisted' | 'on_hold',
   remarks: string
 ): Promise<{ data: any; error: string | null }> {
+  const normalizedDecision = decision === 'waitlisted' ? 'wait_list' : decision;
   const { data, error } = await supabase.rpc('rms_record_final_selection', {
     p_application_id: applicationId,
-    p_decision: decision,
+    p_decision: normalizedDecision,
     p_remarks: remarks,
   });
 
