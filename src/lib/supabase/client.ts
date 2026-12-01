@@ -46,6 +46,28 @@ export const candidateSupabase = createClient<Database>(
 );
 
 /**
+ * Isolated Exclusive District Business Partner (EDBP) Supabase client.
+ *
+ * Dedicated to partner-side authentication and application operations. Uses an
+ * isolated auth storage key (`maha_edbp_auth_token`) so that Partner WhatsApp
+ * OTP logins, token refreshes, and sign-outs NEVER overwrite or interfere with
+ * Admin/HR staff authentication sessions or Candidate Portal sessions in
+ * concurrent browser tabs or workflows.
+ */
+export const partnerSupabase = createClient<Database>(
+  env.supabaseUrl,
+  env.supabaseAnonKey,
+  {
+    auth: {
+      storageKey: 'maha_edbp_auth_token',
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: false,
+    },
+  }
+);
+
+/**
  * Untyped client for service-layer inserts/updates where the generated
  * Database types are too strict for partial payloads. Return values are
  * cast to the correct types at the service boundary.
