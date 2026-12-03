@@ -604,6 +604,152 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+    // ==========================================
+    // ACTION: issueLetterSigningOtp
+    // Server-side OTP issuance for provisional appointment letter signing
+    // Authenticated candidate JWT -> service_role RPC rms_issue_letter_signing_otp
+    // ==========================================
+    if (payload.action === "issueLetterSigningOtp") {
+      if (!supabaseUrl || !supabaseKey) {
+        return new Response(JSON.stringify({
+          success: false,
+          code: "SERVER_MISCONFIGURED",
+          error: "WhatsApp OTP service credentials are not configured.",
+        }), {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const authHeader = req.headers.get("Authorization") || "";
+      const tokenMatch = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+      const token = tokenMatch?.[1]?.trim() || "";
+
+      if (!token) {
+        return new Response(JSON.stringify({
+          success: false,
+          code: "UNAUTHORIZED",
+          error: "Bearer authentication token required.",
+        }), {
+          status: 401,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const supabase = createClient(supabaseUrl, supabaseKey, {
+        auth: { autoRefreshToken: false, persistSession: false },
+      });
+
+      const { data: { user }, error: authError } = await supabase.auth.getUser(token);
+      if (authError || !user) {
+        return new Response(JSON.stringify({
+          success: false,
+          code: "UNAUTHORIZED",
+          error: "Invalid or expired session token.",
+        }), {
+          status: 401,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      // Accept canonical snake_case letter_id (and camelCase letterId alias for compatibility)
+      const rawLetterId = typeof payload.letter_id === "string"
+        ? payload.letter_id.trim()
+        : (typeof payload.letterId === "string" ? payload.letterId.trim() : "");
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawLetterId)) {
+        return new Response(JSON.stringify({
+          success: false,
+          code: "INVALID_LETTER_ID",
+          error: "Valid provisional letter_id UUID is required.",
+        }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const p_channel = payload.channel === "sms" ? "sms" : "whatsapp";
+      const { data: rpcResult, error: rpcError } = await supabase.rpc("rms_issue_letter_signing_otp", {
+        p_letter_id: rawLetterId,
+        p_caller_user_id: user.id,
+        p_channel,
+      });
+
+      if (rpcError) {
+        console.error("[issueLetterSigningOtp] RPC Error:", JSON.stringify(rpcError));
+        return new Response(JSON.stringify({
+          success: false,
+          code: "OTP_ISSUE_RPC_FAILED",
+          error: "Failed to create OTP challenge.",
+        }), {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      if (!rpcResult?.success) {
+        const code = String(rpcResult?.code || "OTP_ISSUE_BLOCKED");
+        const httpStatus =
+          code === "FORBIDDEN" || code === "UNAUTHORIZED"
+            ? 403
+            : code === "RATE_LIMITED" || code === "COOLDOWN_ACTIVE"
+              ? 429
+              : 400;
+        return new Response(JSON.stringify({
+          success: false,
+          error: rpcResult?.error || "Unable to issue signing OTP.",
+          code,
+        }), {
+          status: httpStatus,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const formattedPhone = normalizeMobile(String(rpcResult.candidate_mobile || ""));
+      const maskedMobile = formattedPhone.length >= 4 ? `******${formattedPhone.slice(-4)}` : null;
+      const otpCode = rpcResult.otp_code;
+      const webhookPayload = {
+        phone: formattedPhone,
+        number: formattedPhone,
+        template: "otp",
+        data: { otp: otpCode },
+        otp: otpCode,
+        var1: otpCode,
+        verificationType: "Provisional Letter Signing",
+        var2: "Provisional Letter Signing",
+        message: "otp",
+        type: "otp",
+        action: "issueLetterSigningOtp",
+      };
+
+      try {
+        await callWhatApiWebhook(webhookPayload);
+      } catch (webhookErr) {
+        const errMsg = webhookErr instanceof Error ? webhookErr.message : String(webhookErr);
+        console.error("[issueLetterSigningOtp] WhatsApp delivery failed:", errMsg);
+        // Fail closed on transport failure so candidate is prompted to retry cleanly
+        return new Response(JSON.stringify({
+          success: false,
+          code: "WHATSAPP_DELIVERY_FAILED",
+          error: "Failed to deliver WhatsApp OTP to registered mobile number. Please try again.",
+        }), {
+          status: 502,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      // Never return plaintext OTP in HTTP response
+      return new Response(JSON.stringify({
+        success: true,
+        challenge_id: rpcResult.challenge_id,
+        expires_at: rpcResult.expires_at,
+        letter_number: rpcResult.letter_number,
+        masked_mobile: maskedMobile,
+      }), {
+        status: 200,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
     // Unrecognized payload
     return new Response(JSON.stringify({ error: "Unrecognized payload format" }), {
       status: 400,

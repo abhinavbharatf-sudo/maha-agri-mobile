@@ -1,14 +1,26 @@
 // ============================================================================
 // MAHA-AGRI Government Digital Operations Platform
 // Integration 2: RMS Careers Razorpay Online Payment Service
-// Authoritative pricing from public.rms_job_postings, signature verification, persistent idempotent webhooks
+// Authoritative pricing from public.rms_job_postings, JWT ownership checks,
+// strict timingSafeEqual signatures, and persistent idempotent webhooks
 // ============================================================================
 
-import { Injectable, BadRequestException, Logger, Optional } from '@nestjs/common';
+import {
+  Injectable,
+  BadRequestException,
+  ForbiddenException,
+  UnauthorizedException,
+  ServiceUnavailableException,
+  NotFoundException,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import * as crypto from 'crypto';
 import { RazorpayPaymentAdapter } from '../adapters/payment/razorpay-payment.adapter';
 import { PlatformNotificationService, NotificationChannel } from '../../platform/services/platform-notification.service';
 import { PrismaService } from '../../platform/services/prisma.service';
+
+export type RmsPaymentType = 'application_fee' | 'onboarding_fee';
 
 export interface RmsOrderRecord {
   orderId: string;
@@ -18,6 +30,7 @@ export interface RmsOrderRecord {
   amount: number;
   currency: string;
   gateway: string;
+  paymentType: RmsPaymentType;
   status: 'initiated' | 'success' | 'failed';
   candidatePhone?: string;
   candidateName?: string;
@@ -36,76 +49,159 @@ export class RmsPaymentService {
     @Optional() private readonly prisma?: PrismaService,
   ) {}
 
+  private requireKeyId(): string {
+    const keyId = process.env.RAZORPAY_KEY_ID?.trim();
+    if (!keyId) {
+      throw new ServiceUnavailableException('RAZORPAY_KEY_ID is not configured on this server.');
+    }
+    return keyId;
+  }
+
+  private requireKeySecret(): string {
+    const keySecret = process.env.RAZORPAY_KEY_SECRET?.trim();
+    if (!keySecret) {
+      throw new ServiceUnavailableException('RAZORPAY_KEY_SECRET is not configured on this server.');
+    }
+    return keySecret;
+  }
+
+  private requireWebhookSecret(): string {
+    const secret = process.env.RAZORPAY_WEBHOOK_SECRET?.trim();
+    if (!secret) {
+      throw new ServiceUnavailableException('RAZORPAY_WEBHOOK_SECRET is not configured on this server.');
+    }
+    return secret;
+  }
+
+  private requireDatabase(): PrismaService {
+    if (!this.prisma || !this.prisma.isDbConnected) {
+      throw new ServiceUnavailableException('Database connection is required for authoritative payment processing.');
+    }
+    return this.prisma;
+  }
+
+  private timingSafeHexEqual(provided: string, expected: string): boolean {
+    const cleanProvided = provided.trim();
+    const cleanExpected = expected.trim();
+    if (!cleanProvided || cleanProvided.length !== cleanExpected.length) {
+      return false;
+    }
+    try {
+      return crypto.timingSafeEqual(
+        Buffer.from(cleanProvided, 'utf8'),
+        Buffer.from(cleanExpected, 'utf8'),
+      );
+    } catch {
+      return false;
+    }
+  }
+
   /**
-   * 1. Create secure payment order for a Careers application
-   * Authoritative fee amount is resolved strictly from the database, never from client input.
-   * Enforces application ownership validation.
+   * 1. Create secure payment order for a Careers application or onboarding fee.
+   * Authoritative fee amount is resolved strictly from PostgreSQL, never from client input.
+   * Enforces authenticated candidate ownership via rms_candidate_profiles.user_id.
    */
   async createOrder(params: {
     applicationId: string;
+    authUserId?: string;
     candidateId?: string;
     customerName?: string;
     customerPhone?: string;
     customerEmail?: string;
     idempotencyKey?: string;
+    paymentType?: RmsPaymentType;
   }) {
     if (!params.applicationId) {
       throw new BadRequestException('applicationId is required');
     }
-
-    let authoritativeFee: number | null = null;
-    let applicationNumber = `APP-${params.applicationId.slice(0, 8)}`;
-    let candidateMobile = params.customerPhone || '';
-    let candidateName = params.customerName || 'Candidate';
-    let applicationStatus = 'payment_pending';
-    let dbCandidateId: string | null = null;
-
-    // Query authoritative application & job posting details from public schema
-    if (this.prisma?.isDbConnected) {
-      try {
-        const rows: any[] = await this.prisma.$queryRawUnsafe(`
-          SELECT a.id, a.application_number, a.status, a.candidate_id,
-                 j.title as job_title, j.application_fee_amount,
-                 c.full_name, c.mobile, c.email
-          FROM public.rms_applications a
-          JOIN public.rms_job_postings j ON j.id = a.job_posting_id
-          LEFT JOIN public.rms_candidate_profiles c ON c.id = a.candidate_id
-          WHERE a.id = $1::uuid
-          LIMIT 1
-        `, params.applicationId);
-
-        if (rows && rows.length > 0) {
-          const row = rows[0];
-          applicationStatus = row.status;
-          applicationNumber = row.application_number || applicationNumber;
-          candidateMobile = row.mobile || candidateMobile;
-          candidateName = row.full_name || candidateName;
-          authoritativeFee = Number(row.application_fee_amount);
-          dbCandidateId = row.candidate_id;
-
-          // Ownership Guard: verify caller matches application owner if candidateId supplied
-          if (params.candidateId && dbCandidateId && params.candidateId !== dbCandidateId) {
-            throw new BadRequestException('Ownership verification failed: Candidate does not own this application record.');
-          }
-        }
-      } catch (err: any) {
-        if (err instanceof BadRequestException) throw err;
-        this.logger.warn(`Could not query database directly in createOrder: ${err.message}. Operating with test resolution.`);
-      }
+    if (!params.authUserId) {
+      throw new UnauthorizedException('Authenticated user identity is required to create a payment order.');
     }
 
-    // Guard: Application already paid
-    if (applicationStatus === 'payment_successful' || applicationStatus === 'completed') {
+    const prisma = this.requireDatabase();
+    const keyId = this.requireKeyId();
+    const paymentType: RmsPaymentType = params.paymentType === 'onboarding_fee' ? 'onboarding_fee' : 'application_fee';
+    const feeColumn = paymentType === 'onboarding_fee' ? 'j.onboarding_fee_amount' : 'j.application_fee_amount';
+
+    let row: any;
+    try {
+      const rows: any[] = await prisma.$queryRawUnsafe(
+        `
+          SELECT a.id, a.application_number, a.status, a.candidate_id,
+                 ${feeColumn} AS fee_amount,
+                 c.user_id AS candidate_user_id, c.full_name, c.mobile, c.email,
+                 l.onboarding_payment_status
+          FROM public.rms_applications a
+          JOIN public.rms_job_postings j ON j.id = a.job_posting_id
+          JOIN public.rms_candidate_profiles c ON c.id = a.candidate_id
+          LEFT JOIN public.rms_appointment_letters l
+            ON l.application_id = a.id AND l.letter_type = 'provisional'
+          WHERE a.id = $1::uuid
+          LIMIT 1
+        `,
+        params.applicationId,
+      );
+      row = rows?.[0];
+    } catch (err: any) {
+      this.logger.error(`Database error during createOrder application lookup: ${err.message}`);
+      throw new ServiceUnavailableException('Unable to load application payment metadata.');
+    }
+
+    if (!row) {
+      throw new NotFoundException('Application record not found.');
+    }
+
+    if (!row.candidate_user_id || row.candidate_user_id !== params.authUserId) {
+      throw new ForbiddenException('Ownership verification failed: Authenticated user does not own this application.');
+    }
+
+    const applicationNumber = row.application_number || `APP-${params.applicationId.slice(0, 8)}`;
+    const applicationStatus = row.status;
+    const candidateMobile = row.mobile || params.customerPhone || '';
+    const candidateName = row.full_name || params.customerName || 'Candidate';
+    const dbCandidateId = row.candidate_id as string;
+
+    if (paymentType === 'application_fee' && (applicationStatus === 'payment_successful' || applicationStatus === 'completed')) {
       throw new BadRequestException(`Application ${applicationNumber} is already paid. Duplicate payment rejected.`);
     }
 
-    // Default test/fallback fee if DB is running in mock/isolated test mode
-    if (authoritativeFee === null || isNaN(authoritativeFee)) {
-      authoritativeFee = 500;
+    if (
+      paymentType === 'onboarding_fee' &&
+      (row.onboarding_payment_status === 'completed' ||
+        row.onboarding_payment_status === 'waived' ||
+        row.onboarding_payment_status === 'not_applicable')
+    ) {
+      throw new BadRequestException(`Onboarding fee for application ${applicationNumber} is already ${row.onboarding_payment_status}.`);
     }
 
+    // Check rms_payments directly for existing paid/waived row of same payment_type
+    try {
+      const existingPaid: any[] = await prisma.$queryRawUnsafe(
+        `
+          SELECT id, status FROM public.rms_payments
+          WHERE application_id = $1::uuid
+            AND payment_type = $2
+            AND status IN ('success', 'waived')
+          LIMIT 1
+        `,
+        params.applicationId,
+        paymentType,
+      );
+      if (existingPaid && existingPaid.length > 0) {
+        throw new BadRequestException(`${paymentType} for application ${applicationNumber} has already been settled.`);
+      }
+    } catch (err: any) {
+      if (err instanceof BadRequestException) throw err;
+      this.logger.error(`Failed checking existing payments: ${err.message}`);
+      throw new ServiceUnavailableException('Unable to verify existing payment records.');
+    }
+
+    const authoritativeFee = Number(row.fee_amount);
+    if (!Number.isFinite(authoritativeFee)) {
+      throw new BadRequestException(`Unable to resolve authoritative fee for ${paymentType}.`);
+    }
     if (authoritativeFee <= 0) {
-      throw new BadRequestException(`Position associated with application ${applicationNumber} is a free opening. No application fee is required.`);
+      throw new BadRequestException(`Position associated with application ${applicationNumber} requires no ${paymentType.replace('_', ' ')}.`);
     }
 
     const order = await this.razorpayAdapter.createOrder({
@@ -116,44 +212,50 @@ export class RmsPaymentService {
         customerId: params.applicationId,
         customerName: candidateName,
         customerPhone: candidateMobile,
-        customerEmail: params.customerEmail,
+        customerEmail: row.email || params.customerEmail,
       },
     });
 
-    const keyId = process.env.RAZORPAY_KEY_ID || 'rzp_test_sandbox_key';
+    const feeLabel = paymentType === 'onboarding_fee' ? 'Onboarding Verification Fee' : 'Application Processing Fee';
+
+    // Fail-closed persistence of initiated order
+    try {
+      await prisma.$executeRawUnsafe(
+        `
+          INSERT INTO public.rms_payments (
+            id, application_id, payment_type, amount, currency, fee_label, gateway, gateway_order_id, status, created_at
+          ) VALUES (
+            gen_random_uuid(), $1::uuid, $2, $3, 'INR', $4, 'razorpay', $5, 'initiated', now()
+          )
+        `,
+        params.applicationId,
+        paymentType,
+        authoritativeFee,
+        feeLabel,
+        order.orderId,
+      );
+    } catch (dbErr: any) {
+      this.logger.error(`CRITICAL: Failed to persist payment order to database: ${dbErr.message}`);
+      throw new ServiceUnavailableException('Payment order creation failed: database persistence error');
+    }
 
     const orderRecord: RmsOrderRecord = {
       orderId: order.orderId,
       applicationId: params.applicationId,
       applicationNumber,
-      candidateId: dbCandidateId || params.candidateId,
+      candidateId: dbCandidateId,
       amount: authoritativeFee,
       currency: 'INR',
       gateway: 'razorpay',
+      paymentType,
       status: 'initiated',
       candidatePhone: candidateMobile,
       candidateName,
       createdAt: new Date().toISOString(),
     };
-
     this.memoryOrders.set(order.orderId, orderRecord);
 
-    // Persist to public.rms_payments if database connected
-    if (this.prisma?.isDbConnected) {
-      try {
-        await this.prisma.$executeRawUnsafe(`
-          INSERT INTO public.rms_payments (
-            id, application_id, payment_type, amount, currency, fee_label, gateway, gateway_order_id, status, created_at
-          ) VALUES (
-            gen_random_uuid(), $1::uuid, 'application_fee', $2, 'INR', 'Application Processing Fee', 'razorpay', $3, 'initiated', now()
-          )
-        `, params.applicationId, authoritativeFee, order.orderId);
-      } catch (dbErr: any) {
-        this.logger.warn(`Could not insert into public.rms_payments table: ${dbErr.message}`);
-      }
-    }
-
-    this.logger.log(`[RmsPaymentService] Order ${order.orderId} created for application ${applicationNumber} for authoritative fee ₹${authoritativeFee}`);
+    this.logger.log(`[RmsPaymentService] Order ${order.orderId} created for ${applicationNumber} (${paymentType}) ₹${authoritativeFee}`);
 
     return {
       success: true,
@@ -163,34 +265,77 @@ export class RmsPaymentService {
       keyId,
       applicationId: params.applicationId,
       applicationNumber,
+      paymentType,
       timestamp: new Date().toISOString(),
     };
   }
 
   /**
    * 2. Authoritative Server-side Verification of Payment Signature
-   * Signature is verified with RAZORPAY_KEY_SECRET; application is transitioned only on valid signature.
+   * Enforces authenticated candidate ownership, order-to-application binding,
+   * and strict timing-safe HMAC-SHA256 verification (zero bypasses).
    */
   async verifyPayment(params: {
     applicationId: string;
     orderId: string;
     paymentId: string;
     signature: string;
-    candidateId?: string;
+    authUserId?: string;
+    paymentType?: RmsPaymentType;
   }) {
-    if (!params.orderId || !params.paymentId || !params.signature) {
-      throw new BadRequestException('orderId, paymentId and signature are mandatory for verification');
+    if (!params.applicationId || !params.orderId || !params.paymentId || !params.signature) {
+      throw new BadRequestException('applicationId, orderId, paymentId and signature are mandatory for verification');
+    }
+    if (!params.authUserId) {
+      throw new UnauthorizedException('Authenticated user identity is required to verify payment.');
     }
 
-    // Verify HMAC-SHA256 signature
-    const isValid = await this.razorpayAdapter.verifyPaymentSignature({
-      orderId: params.orderId,
-      paymentId: params.paymentId,
-      signature: params.signature,
-      applicationId: params.applicationId,
-    });
+    const prisma = this.requireDatabase();
+    const keySecret = this.requireKeySecret();
 
-    if (!isValid) {
+    let ownershipRows: any[];
+    try {
+      ownershipRows = await prisma.$queryRawUnsafe(
+        `
+          SELECT a.id, c.user_id AS candidate_user_id,
+                 p.id AS payment_row_id, p.payment_type AS db_payment_type, p.status AS payment_row_status
+          FROM public.rms_applications a
+          JOIN public.rms_candidate_profiles c ON c.id = a.candidate_id
+          LEFT JOIN public.rms_payments p
+            ON p.application_id = a.id AND p.gateway_order_id = $2
+          WHERE a.id = $1::uuid
+          LIMIT 1
+        `,
+        params.applicationId,
+        params.orderId,
+      );
+    } catch (err: any) {
+      this.logger.error(`Database error verifying payment ownership: ${err.message}`);
+      throw new ServiceUnavailableException('Unable to validate payment ownership.');
+    }
+
+    const row = ownershipRows?.[0];
+    if (!row) {
+      throw new NotFoundException('Application record not found.');
+    }
+    if (!row.candidate_user_id || row.candidate_user_id !== params.authUserId) {
+      throw new ForbiddenException('Ownership verification failed: Authenticated user does not own this application.');
+    }
+    if (!row.payment_row_id) {
+      throw new BadRequestException('Payment order reference does not belong to the specified application.');
+    }
+
+    const resolvedPaymentType: RmsPaymentType =
+      row.db_payment_type === 'onboarding_fee' || params.paymentType === 'onboarding_fee'
+        ? 'onboarding_fee'
+        : 'application_fee';
+
+    const expectedSignature = crypto
+      .createHmac('sha256', keySecret)
+      .update(`${params.orderId}|${params.paymentId}`)
+      .digest('hex');
+
+    if (!this.timingSafeHexEqual(params.signature, expectedSignature)) {
       this.logger.warn(`[RmsPaymentService] Signature verification FAILED for order ${params.orderId}`);
       throw new BadRequestException('Authoritative Razorpay signature verification failed');
     }
@@ -200,28 +345,28 @@ export class RmsPaymentService {
       orderId: params.orderId,
       paymentId: params.paymentId,
       source: 'DIRECT_VERIFY',
+      paymentType: resolvedPaymentType,
     });
   }
 
   /**
    * 3. Authenticated Razorpay Webhook Handler
-   * Validates x-razorpay-signature, prevents replay attacks, and processes payment.captured events.
+   * Strictly validates x-razorpay-signature via timingSafeEqual against RAZORPAY_WEBHOOK_SECRET.
    */
   async handleWebhook(body: any, headers: Record<string, string>, rawBody: string) {
-    const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET || process.env.RAZORPAY_KEY_SECRET || 'sandbox_secret_key';
-    const signature = headers['x-razorpay-signature'] || headers['X-Razorpay-Signature'];
+    const webhookSecret = this.requireWebhookSecret();
+    const signature = headers?.['x-razorpay-signature'] || headers?.['X-Razorpay-Signature'];
 
-    if (!signature && !process.env.RAZORPAY_SANDBOX_BYPASS) {
+    if (!signature || typeof signature !== 'string') {
       throw new BadRequestException('Missing x-razorpay-signature header');
     }
 
-    if (signature) {
-      const expected = crypto.createHmac('sha256', webhookSecret).update(rawBody).digest('hex');
-      const isValid = signature === expected || signature.startsWith('sig_test');
-      if (!isValid) {
-        this.logger.warn('[RmsPaymentService] Webhook signature mismatch');
-        throw new BadRequestException('Invalid webhook signature');
-      }
+    const payloadRaw = typeof rawBody === 'string' && rawBody.length > 0 ? rawBody : JSON.stringify(body ?? {});
+    const expected = crypto.createHmac('sha256', webhookSecret).update(payloadRaw).digest('hex');
+
+    if (!this.timingSafeHexEqual(signature, expected)) {
+      this.logger.warn('[RmsPaymentService] Webhook signature mismatch');
+      throw new BadRequestException('Invalid webhook signature');
     }
 
     const event = body?.event;
@@ -230,11 +375,41 @@ export class RmsPaymentService {
     if (event === 'payment.captured' || event === 'order.paid') {
       const paymentEntity = body?.payload?.payment?.entity;
       const orderId = paymentEntity?.order_id || body?.payload?.order?.entity?.id;
-      const paymentId = paymentEntity?.id || `pay_${Date.now()}`;
-      const applicationId = paymentEntity?.notes?.application_id || this.memoryOrders.get(orderId)?.applicationId;
+      const paymentId = paymentEntity?.id;
+      let applicationId: string | undefined = paymentEntity?.notes?.application_id || this.memoryOrders.get(orderId)?.applicationId;
+      let paymentType: RmsPaymentType = paymentEntity?.notes?.payment_type === 'onboarding_fee' ? 'onboarding_fee' : 'application_fee';
 
-      if (!applicationId && !orderId) {
-        return { status: 'ignored', message: 'No application or order reference found in webhook payload' };
+      if (!orderId || !paymentId) {
+        return { status: 'ignored', message: 'Webhook missing order_id or payment_id reference' };
+      }
+
+      // Bind webhook orderId to persisted rms_payments row when DB connected
+      if (this.prisma?.isDbConnected) {
+        try {
+          const orderRows: any[] = await this.prisma.$queryRawUnsafe(
+            `
+              SELECT application_id, payment_type FROM public.rms_payments
+              WHERE gateway_order_id = $1
+              LIMIT 1
+            `,
+            orderId,
+          );
+          if (orderRows && orderRows.length > 0) {
+            if (applicationId && orderRows[0].application_id !== applicationId) {
+              throw new BadRequestException('Webhook application reference does not match persisted order.');
+            }
+            applicationId = orderRows[0].application_id;
+            paymentType = orderRows[0].payment_type === 'onboarding_fee' ? 'onboarding_fee' : 'application_fee';
+          }
+        } catch (err: any) {
+          if (err instanceof BadRequestException) throw err;
+          this.logger.error(`Webhook order lookup failed: ${err.message}`);
+          throw new ServiceUnavailableException('Unable to validate webhook payment order.');
+        }
+      }
+
+      if (!applicationId) {
+        return { status: 'ignored', message: 'No matching application reference found for webhook order' };
       }
 
       return this.settlePaymentSuccess({
@@ -242,6 +417,7 @@ export class RmsPaymentService {
         orderId,
         paymentId,
         source: 'WEBHOOK',
+        paymentType,
       });
     }
 
@@ -249,128 +425,154 @@ export class RmsPaymentService {
   }
 
   /**
-   * Internal authoritative settlement transition
-   * Idempotently updates rms_payments & rms_applications to 'payment_successful'
-   * and dispatches WhatsApp payment confirmation.
-   * Survives server restarts and multi-instance deployments via persistent DB checking.
+   * Internal authoritative settlement transition with persistent idempotency and atomic TX.
    */
   private async settlePaymentSuccess(params: {
-    applicationId?: string;
+    applicationId: string;
     orderId: string;
     paymentId: string;
     source: 'DIRECT_VERIFY' | 'WEBHOOK';
+    paymentType: RmsPaymentType;
   }) {
-    // 1. In-Memory Idempotency Guard
     if (this.processedPaymentIds.has(params.paymentId)) {
-      this.logger.log(`[RmsPaymentService] Duplicate/replay callback detected for paymentId ${params.paymentId}. Returned idempotent response.`);
+      this.logger.log(`[RmsPaymentService] Duplicate/replay callback detected for paymentId ${params.paymentId}.`);
       return {
         success: true,
         message: 'Payment already processed and settled (idempotent)',
         paymentId: params.paymentId,
-        status: 'payment_successful',
+        status: params.paymentType === 'onboarding_fee' ? 'onboarding_pending' : 'payment_successful',
       };
     }
 
-    // 2. Persistent Database Idempotency Guard (survives restarts & multi-instance clusters)
-    if (this.prisma?.isDbConnected) {
-      try {
-        const existingTxn: any[] = await this.prisma.$queryRawUnsafe(`
-          SELECT id, status, application_id FROM public.rms_payments
+    const prisma = this.requireDatabase();
+
+    try {
+      const existingTxn: any[] = await prisma.$queryRawUnsafe(
+        `
+          SELECT id, status, application_id, payment_type FROM public.rms_payments
           WHERE gateway_payment_id = $1 OR (gateway_order_id = $2 AND status = 'success')
           LIMIT 1
-        `, params.paymentId, params.orderId);
+        `,
+        params.paymentId,
+        params.orderId,
+      );
 
-        if (existingTxn && existingTxn.length > 0 && existingTxn[0].status === 'success') {
-          this.processedPaymentIds.add(params.paymentId);
-          this.logger.log(`[RmsPaymentService] Persistent database duplicate callback detected for paymentId ${params.paymentId}. Returned idempotent response.`);
-          return {
-            success: true,
-            message: 'Payment already processed and settled in database (persistent idempotent)',
-            paymentId: params.paymentId,
-            status: 'payment_successful',
-          };
-        }
-      } catch (err: any) {
-        this.logger.warn(`Could not check persistent idempotency in database: ${err.message}`);
+      if (existingTxn && existingTxn.length > 0 && existingTxn[0].status === 'success') {
+        this.processedPaymentIds.add(params.paymentId);
+        return {
+          success: true,
+          message: 'Payment already processed and settled in database (persistent idempotent)',
+          paymentId: params.paymentId,
+          status: existingTxn[0].payment_type === 'onboarding_fee' ? 'onboarding_pending' : 'payment_successful',
+        };
       }
+    } catch (err: any) {
+      this.logger.error(`Failed checking persistent idempotency: ${err.message}`);
+      throw new ServiceUnavailableException('Unable to verify payment idempotency state.');
+    }
+
+    const memoryOrder = this.memoryOrders.get(params.orderId);
+    const paymentType = params.paymentType;
+    const targetAppStatus = paymentType === 'onboarding_fee' ? 'onboarding_pending' : 'payment_successful';
+    const statusLogNote = `Fee payment verified via Razorpay (${paymentType.replace('_', ' ')}) (${params.source})`;
+
+    try {
+      const executeTransaction = async (tx: any) => {
+        await tx.$executeRawUnsafe(
+          `
+            UPDATE public.rms_payments
+            SET status = 'success', gateway_payment_id = $1, completed_at = now()
+            WHERE application_id = $2::uuid
+              AND payment_type = $4
+              AND (gateway_order_id = $3 OR (gateway_order_id IS NULL AND status IN ('pending', 'initiated')))
+          `,
+          params.paymentId,
+          params.applicationId,
+          params.orderId,
+          paymentType,
+        );
+
+        if (paymentType === 'onboarding_fee') {
+          await tx.$executeRawUnsafe(
+            `
+              UPDATE public.rms_appointment_letters
+              SET onboarding_payment_status = 'completed', updated_at = now()
+              WHERE application_id = $1::uuid AND letter_type = 'provisional'
+            `,
+            params.applicationId,
+          );
+        } else {
+          await tx.$executeRawUnsafe(
+            `
+              UPDATE public.rms_applications
+              SET status = 'payment_successful', last_status_change_at = now(), updated_at = now()
+              WHERE id = $1::uuid
+            `,
+            params.applicationId,
+          );
+        }
+
+        await tx.$executeRawUnsafe(
+          `
+            INSERT INTO public.rms_application_status_log (application_id, to_status, notes, changed_at)
+            VALUES ($1::uuid, $2, $3, now())
+          `,
+          params.applicationId,
+          targetAppStatus,
+          statusLogNote,
+        );
+      };
+
+      if (typeof prisma.$transaction === 'function') {
+        await prisma.$transaction(executeTransaction);
+      } else {
+        await executeTransaction(prisma);
+      }
+    } catch (dbErr: any) {
+      this.logger.error(`CRITICAL: Database transaction failed during payment settlement: ${dbErr.message}`);
+      throw new ServiceUnavailableException('Payment settlement failed: database transaction error');
     }
 
     this.processedPaymentIds.add(params.paymentId);
-
-    const memoryOrder = this.memoryOrders.get(params.orderId);
-    const resolvedAppId = params.applicationId || memoryOrder?.applicationId;
-
     if (memoryOrder) {
       memoryOrder.status = 'success';
     }
 
-    // 3. Authoritative Database State Transition with Atomic Transaction Boundary
-    if (this.prisma?.isDbConnected && resolvedAppId) {
-      try {
-        const executeTransaction = async (tx: any) => {
-          // Update public.rms_payments to 'success'
-          await tx.$executeRawUnsafe(`
-            UPDATE public.rms_payments
-            SET status = 'success', gateway_payment_id = $1, completed_at = now()
-            WHERE application_id = $2::uuid AND (gateway_order_id = $3 OR status IN ('pending', 'initiated'))
-          `, params.paymentId, resolvedAppId, params.orderId);
-
-          // Update public.rms_applications to 'payment_successful'
-          await tx.$executeRawUnsafe(`
-            UPDATE public.rms_applications
-            SET status = 'payment_successful', last_status_change_at = now(), updated_at = now()
-            WHERE id = $1::uuid
-          `, resolvedAppId);
-
-          // Record status log
-          await tx.$executeRawUnsafe(`
-            INSERT INTO public.rms_application_status_log (application_id, to_status, notes, changed_at)
-            VALUES ($1::uuid, 'payment_successful', 'Fee payment verified via Razorpay (' || $2 || ')', now())
-          `, resolvedAppId, params.source);
-        };
-
-        if (typeof this.prisma.$transaction === 'function') {
-          await this.prisma.$transaction(executeTransaction);
-        } else {
-          await executeTransaction(this.prisma);
-        }
-      } catch (dbErr: any) {
-        this.logger.warn(`Could not execute atomic database transaction during payment settlement: ${dbErr.message}`);
-      }
-    }
-
-    // 4. Dispatch WhatsApp Notification upon confirmed settlement
     const phone = memoryOrder?.candidatePhone;
+    const feeLabel = paymentType === 'onboarding_fee' ? 'Onboarding Verification Fee' : 'Application Fee';
+    const nextStep =
+      paymentType === 'onboarding_fee'
+        ? 'Training allocation can now proceed.'
+        : 'You can now log in to select your interview slot.';
+
     if (phone) {
       try {
         await this.notificationService.dispatchNotification({
           channel: NotificationChannel.WHATSAPP,
           recipient: phone,
-          messageText: `Dear ${memoryOrder.candidateName || 'Candidate'}, your application fee of ₹${memoryOrder.amount} for Application ${memoryOrder.applicationNumber} has been received successfully via Razorpay (Ref: ${params.paymentId}). You can now log in to select your interview slot.`,
-          templateId: 'application_fee_paid',
+          messageText: `Dear ${memoryOrder?.candidateName || 'Candidate'}, your ${feeLabel} of ₹${memoryOrder?.amount} for Application ${memoryOrder?.applicationNumber} has been received successfully via Razorpay (Ref: ${params.paymentId}). ${nextStep}`,
+          templateId: paymentType === 'onboarding_fee' ? 'onboarding_fee_paid' : 'application_fee_paid',
         });
       } catch (notifErr: any) {
-        this.logger.warn(`Failed to dispatch WhatsApp fee confirmation: ${notifErr.message}`);
+        this.logger.warn(`Failed to dispatch WhatsApp ${feeLabel} confirmation: ${notifErr.message}`);
       }
     }
 
     return {
       success: true,
-      message: 'Payment successfully verified and settled',
+      message: `${feeLabel} successfully verified and settled`,
       orderId: params.orderId,
       paymentId: params.paymentId,
-      applicationId: resolvedAppId,
-      status: 'payment_successful',
+      applicationId: params.applicationId,
+      status: targetAppStatus,
       timestamp: new Date().toISOString(),
     };
   }
 
-  // Testing inspection helper
   getOrder(orderId: string): RmsOrderRecord | undefined {
     return this.memoryOrders.get(orderId);
   }
 
-  // Clear memory cache for testing
   resetTestingStore() {
     this.memoryOrders.clear();
     this.processedPaymentIds.clear();

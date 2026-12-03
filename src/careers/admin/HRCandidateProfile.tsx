@@ -11,6 +11,7 @@ import { determineHighestQualificationIndex, type QualificationEntry } from '../
 import {
   getApplicationForHR, updateApplicationStatus, addApplicationNote,
   verifyDocument, rejectDocument, requestDocumentCorrection,
+  getCandidateDocumentSignedUrl,
   fetchCandidateCRMTimeline, archiveApplication, restoreApplication,
   trashApplication, restoreTrashApplication, permanentlyDeleteApplication,
   permanentlyDeleteCandidate
@@ -89,6 +90,27 @@ export default function HRCandidateProfile({ applicationId, onClose, onStatusCha
   const [rejectingDoc, setRejectingDoc] = useState<{ id: string; mode: 'reject' | 'correction' } | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [docLoading, setDocLoading] = useState<string | null>(null);
+  const [openingDocId, setOpeningDocId] = useState<string | null>(null);
+  const [docViewError, setDocViewError] = useState<string | null>(null);
+
+  const handleOpenDocument = async (doc: RmsCandidateDocument) => {
+    if (!doc.storage_path) return;
+    setDocViewError(null);
+    setOpeningDocId(doc.id);
+    try {
+      const { url, error } = await getCandidateDocumentSignedUrl(doc.storage_path, 300, 'staff');
+      if (error || !url) {
+        setDocViewError(error || 'Failed to generate temporary signed document URL.');
+        return;
+      }
+      const opened = window.open(url, '_blank', 'noopener,noreferrer');
+      if (!opened) {
+        setDocViewError('Pop-up blocked by browser. Please allow pop-ups to preview candidate documents.');
+      }
+    } finally {
+      setOpeningDocId(null);
+    }
+  };
   
   const [crmTimeline, setCrmTimeline] = useState<any[]>([]);
 
@@ -725,6 +747,19 @@ export default function HRCandidateProfile({ applicationId, onClose, onStatusCha
               {/* Documents Tab */}
               {tab === 'documents' && (
                 <div className="space-y-3">
+                  {docViewError && (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                      <span>{docViewError}</span>
+                      <button
+                        type="button"
+                        onClick={() => setDocViewError(null)}
+                        className="text-red-500 hover:text-red-700 shrink-0"
+                        aria-label="Dismiss error"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                   {data!.documents.length === 0 ? (
                     <EmptyState icon={FileText} message="No documents uploaded yet." />
                   ) : (
@@ -748,10 +783,14 @@ export default function HRCandidateProfile({ applicationId, onClose, onStatusCha
                             </div>
                             <div className="flex items-center gap-2 shrink-0">
                               {doc.storage_path && (
-                                <a href={doc.storage_path} target="_blank" rel="noreferrer"
-                                  className="p-1.5 rounded-lg bg-primary-50 hover:bg-primary-100 text-primary-600 transition-colors">
-                                  <ExternalLink className="w-4 h-4" />
-                                </a>
+                                <button
+                                  type="button"
+                                  disabled={openingDocId === doc.id}
+                                  onClick={() => handleOpenDocument(doc)}
+                                  title="View Document (300s signed link)"
+                                  className="p-1.5 rounded-lg bg-primary-50 hover:bg-primary-100 text-primary-600 transition-colors disabled:opacity-60">
+                                  {openingDocId === doc.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <ExternalLink className="w-4 h-4" />}
+                                </button>
                               )}
                               {doc.status === 'uploaded' && (
                                 <>

@@ -10,11 +10,28 @@ import { useCandidateAuth } from '../lib/CandidateAuthContext';
 import {
   getMyAllAppointmentLetters,
   signProvisionalAppointmentLetter,
-  initiateApplicationPayment
+  getCandidatePaymentAuthHeaders,
 } from '../lib/api';
-import { sendDirectOtp } from '../../services/whatsappService';
+import { supabase, candidateSupabase } from '../../lib/supabase/client';
 import type { RmsAppointmentLetter, RmsApplicationWithDetails } from '../lib/types';
 import PrintableAppointmentLetterModal from '../components/PrintableAppointmentLetterModal';
+
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:4000';
+
+function loadRazorpayScript(): Promise<boolean> {
+  return new Promise(resolve => {
+    if (typeof window !== 'undefined' && (window as any).Razorpay) {
+      resolve(true);
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    script.async = true;
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    document.body.appendChild(script);
+  });
+}
 
 type LetterWithRelations = RmsAppointmentLetter & {
   application?: RmsApplicationWithDetails;
@@ -28,6 +45,8 @@ export default function AppointmentLetters() {
   // Digital Signature Modal State
   const [signingLetter, setSigningLetter] = useState<LetterWithRelations | null>(null);
   const [legalName, setLegalName] = useState('');
+  const [challengeId, setChallengeId] = useState<string | null>(null);
+  const [otpExpiresAt, setOtpExpiresAt] = useState<string | null>(null);
   const [otpCode, setOtpCode] = useState('');
   const [otpSent, setOtpSent] = useState(false);
   const [sendingOtp, setSendingOtp] = useState(false);
@@ -39,9 +58,9 @@ export default function AppointmentLetters() {
   const [isDrawing, setIsDrawing] = useState(false);
   const [hasDrawn, setHasDrawn] = useState(false);
 
-  // Payment Modal State
-  const [payingLetter, setPayingLetter] = useState<LetterWithRelations | null>(null);
+  // Payment State
   const [paying, setPaying] = useState(false);
+  const [actionMessage, setActionMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
 
   // Document Preview Modal State (Correction 5)
   const [previewLetter, setPreviewLetter] = useState<LetterWithRelations | null>(null);
@@ -112,20 +131,42 @@ export default function AppointmentLetters() {
       setSignError('Registered mobile number not found.');
       return;
     }
+    if (!signingLetter?.id) {
+      setSignError('Appointment letter context not found.');
+      return;
+    }
     setSendingOtp(true);
     setSignError(null);
     try {
-      const generatedOtp = Math.floor(100000 + Math.random() * 900000).toString();
-      sessionStorage.setItem('maha_sign_otp', generatedOtp);
-      const res = await sendDirectOtp(profile.mobile, generatedOtp);
-      if (res.success || res.sent) {
+      const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+      const client = candidateSession ? candidateSupabase : supabase;
+      const { data, error: invokeErr } = await client.functions.invoke('whatsapp', {
+        body: {
+          action: 'issueLetterSigningOtp',
+          letter_id: signingLetter.id,
+          channel: 'whatsapp',
+        },
+      });
+      if (invokeErr) {
+        setSignError(invokeErr.message || 'Failed to send WhatsApp OTP. Please try again.');
+        return;
+      }
+      const payload = data as {
+        success?: boolean;
+        challenge_id?: string;
+        expires_at?: string;
+        error?: string;
+      } | null;
+      if (payload?.success && payload.challenge_id) {
+        setChallengeId(payload.challenge_id);
+        setOtpExpiresAt(payload.expires_at ?? null);
+        setOtpCode('');
         setOtpSent(true);
       } else {
-        // Fallback for simulation in developer test sessions
-        setOtpSent(true);
+        setSignError(payload?.error || 'Failed to send WhatsApp OTP. Please try again.');
       }
     } catch (err: any) {
-      setOtpSent(true);
+      setSignError(err?.message || 'Failed to send WhatsApp OTP. Please try again.');
     } finally {
       setSendingOtp(false);
     }
@@ -141,6 +182,14 @@ export default function AppointmentLetters() {
       setSignError('Please draw your digital signature on the canvas.');
       return;
     }
+    if (!challengeId) {
+      setSignError('OTP challenge not found. Please request a new OTP first.');
+      return;
+    }
+    if (otpExpiresAt && new Date(otpExpiresAt).getTime() <= Date.now()) {
+      setSignError('Your OTP challenge has expired. Please click Resend OTP to request a fresh code.');
+      return;
+    }
     if (!otpCode.trim()) {
       setSignError('Please enter the 6-digit WhatsApp OTP.');
       return;
@@ -154,7 +203,8 @@ export default function AppointmentLetters() {
         signingLetter.id,
         legalName.trim(),
         signatureData,
-        otpCode.trim()
+        otpCode.trim(),
+        challengeId
       );
 
       if (res.error) {
@@ -163,6 +213,10 @@ export default function AppointmentLetters() {
       }
 
       setSigningLetter(null);
+      setChallengeId(null);
+      setOtpExpiresAt(null);
+      setOtpCode('');
+      setOtpSent(false);
       await loadLetters();
     } catch (err: any) {
       setSignError(err?.message || 'Failed to submit digital signature.');
@@ -172,17 +226,120 @@ export default function AppointmentLetters() {
   };
 
   const handlePayOnboardingFee = async (letter: LetterWithRelations) => {
+    if (!profile) return;
     setPaying(true);
+    setActionMessage(null);
+
     try {
-      const res = await initiateApplicationPayment(letter.application_id, 'onboarding_fee');
-      if (res.data) {
-        alert('Onboarding fee payment gateway simulated: status updated.');
-        await loadLetters();
+      const authHeaders = await getCandidatePaymentAuthHeaders();
+      if (!authHeaders.Authorization) {
+        throw new Error('Authentication session expired. Please sign in again before initiating payment.');
       }
+
+      const res = await fetch(`${API_BASE_URL}/api/v1/integration/rms/payment/orders`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          applicationId: letter.application_id,
+          candidateId: profile.id,
+          customerName: profile.full_name || '',
+          customerPhone: profile.mobile || '',
+          customerEmail: profile.email || '',
+          paymentType: 'onboarding_fee',
+        }),
+      });
+
+      const orderData = await res.json().catch(() => ({}));
+
+      if (!res.ok || !orderData.orderId) {
+        throw new Error(orderData.message || 'Failed to create Razorpay payment order. Backend service may be unreachable.');
+      }
+
+      const sdkReady = await loadRazorpayScript();
+      if (!sdkReady) {
+        throw new Error('Could not load Razorpay payment gateway script. Please check your internet connection or ad-blocker.');
+      }
+
+      const rzpOptions = {
+        key: orderData.keyId,
+        amount: Math.round(orderData.amount * 100),
+        currency: orderData.currency || 'INR',
+        name: 'MAHA-AGRI Recruitment Platform',
+        description: `Onboarding Fee - ${letter.application?.job_posting?.title || 'Recruitment'}`,
+        order_id: orderData.orderId,
+        prefill: {
+          name: profile.full_name || '',
+          contact: profile.mobile || '',
+          email: profile.email || '',
+        },
+        theme: { color: '#047857' },
+        handler: async (response: { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }) => {
+          setPaying(true);
+          try {
+            const freshAuthHeaders = await getCandidatePaymentAuthHeaders();
+            const verifyRes = await fetch(`${API_BASE_URL}/api/v1/integration/rms/payment/verify`, {
+              method: 'POST',
+              headers: freshAuthHeaders,
+              body: JSON.stringify({
+                applicationId: letter.application_id,
+                candidateId: profile.id,
+                orderId: response.razorpay_order_id,
+                paymentId: response.razorpay_payment_id,
+                signature: response.razorpay_signature,
+                paymentType: 'onboarding_fee',
+              }),
+            });
+
+            const verifyData = await verifyRes.json().catch(() => ({}));
+
+            if (verifyRes.ok && verifyData.success) {
+              setActionMessage({
+                type: 'success',
+                text: `Onboarding fee payment successfully verified via Razorpay! Ref: ${response.razorpay_payment_id}. Training allocation can now proceed.`,
+              });
+              await loadLetters();
+            } else {
+              setActionMessage({
+                type: 'error',
+                text: verifyData.message || 'Payment signature verification failed. Please contact HR support.',
+              });
+            }
+          } catch (verifyErr: any) {
+            setActionMessage({
+              type: 'error',
+              text: `Network error during payment verification: ${verifyErr.message}`,
+            });
+          } finally {
+            setPaying(false);
+          }
+        },
+        modal: {
+          ondismiss: () => {
+            setPaying(false);
+            setActionMessage({
+              type: 'info',
+              text: 'Payment checkout dismissed. Your onboarding fee obligation remains active.',
+            });
+          },
+        },
+      };
+
+      const rzp = new (window as any).Razorpay(rzpOptions);
+      rzp.on('payment.failed', (failResp: any) => {
+        setPaying(false);
+        setActionMessage({
+          type: 'error',
+          text: `Payment failed: ${failResp.error?.description || 'Transaction declined by bank'}`,
+        });
+      });
+
+      rzp.open();
     } catch (err: any) {
-      alert(`Payment error: ${err.message}`);
-    } finally {
       setPaying(false);
+      setActionMessage({
+        type: 'error',
+        text: err.message || 'An unexpected error occurred while launching payment.',
+      });
     }
   };
 
@@ -219,6 +376,22 @@ export default function AppointmentLetters() {
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto font-sans text-slate-900 pb-12">
+      {actionMessage && (
+        <div
+          className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+            actionMessage.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : actionMessage.type === 'error'
+              ? 'bg-red-50 border-red-200 text-red-700'
+              : 'bg-blue-50 border-blue-200 text-blue-800'
+          }`}
+        >
+          <span>{actionMessage.text}</span>
+          <button type="button" onClick={() => setActionMessage(null)} className="p-0.5 opacity-70 hover:opacity-100">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
       {/* Back to Dashboard */}
       <div className="flex items-center justify-between">
         <Link
@@ -315,7 +488,11 @@ export default function AppointmentLetters() {
                       <button
                         onClick={() => {
                           setSigningLetter(letter);
-                          setLegalName(profile.full_name || '');
+                          setLegalName(profile?.full_name || '');
+                          setChallengeId(null);
+                          setOtpCode('');
+                          setOtpSent(false);
+                          setSignError(null);
                         }}
                         className="px-3.5 py-1.5 bg-amber-700 text-white font-bold rounded-lg hover:bg-amber-800 text-xs flex items-center gap-1 shrink-0"
                       >
@@ -527,7 +704,12 @@ export default function AppointmentLetters() {
                     {sendingOtp ? 'Sending...' : otpSent ? 'Resend OTP' : 'Send WhatsApp OTP'}
                   </button>
                 </div>
-                {otpSent && <p className="text-[10px] text-emerald-700 font-semibold">&bull; OTP dispatched to your registered WhatsApp.</p>}
+                {otpSent && (
+                  <p className="text-[10px] text-emerald-700 font-semibold">
+                    &bull; OTP dispatched to your registered WhatsApp
+                    {otpExpiresAt ? ` (valid until ${new Date(otpExpiresAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })})` : ''}.
+                  </p>
+                )}
               </div>
 
               <div className="flex justify-end gap-2 pt-3 border-t border-primary-100">
@@ -541,7 +723,7 @@ export default function AppointmentLetters() {
                 <button
                   type="button"
                   onClick={handleConfirmSignature}
-                  disabled={submittingSign || !hasDrawn || !legalName.trim() || !otpCode.trim()}
+                  disabled={submittingSign || !hasDrawn || !legalName.trim() || !challengeId || !otpCode.trim()}
                   className="px-5 py-2 bg-primary-900 text-white text-xs font-bold rounded-xl hover:bg-primary-800 disabled:opacity-50 flex items-center gap-1.5"
                 >
                   {submittingSign ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Lock className="w-3.5 h-3.5" />}

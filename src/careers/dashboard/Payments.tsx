@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { CreditCard, CheckCircle2, AlertCircle, Clock, ExternalLink, IndianRupee, FileCheck, Loader2, ShieldCheck, Zap, Award } from 'lucide-react';
 import { useCandidateAuth } from '../lib/CandidateAuthContext';
-import { getMyApplications, getMyPayments, initiateApplicationPayment, getMyAllAppointmentLetters } from '../lib/api';
+import { getMyApplications, getMyPayments, initiateApplicationPayment, getMyAllAppointmentLetters, getCandidatePaymentAuthHeaders } from '../lib/api';
 import type { RmsPayment, RmsPaymentReceipt, RmsApplicationWithDetails, RmsAppointmentLetter } from '../lib/types';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:4000';
@@ -98,18 +98,26 @@ export default function CandidatePayments() {
     if (!profile) return;
     setProcessingAppId(app.id);
     setActionMessage(null);
+    const paymentType: 'application_fee' | 'onboarding_fee' =
+      app.status === 'onboarding_pending' ? 'onboarding_fee' : 'application_fee';
 
     try {
+      const authHeaders = await getCandidatePaymentAuthHeaders();
+      if (!authHeaders.Authorization) {
+        throw new Error('Authentication session expired. Please sign in again before initiating payment.');
+      }
+
       // 1. Create order on authoritative NestJS backend
       const res = await fetch(`${API_BASE_URL}/api/v1/integration/rms/payment/orders`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: JSON.stringify({
           applicationId: app.id,
           candidateId: profile.id,
           customerName: profile.full_name || '',
           customerPhone: profile.mobile || '',
           customerEmail: profile.email || '',
+          paymentType,
         }),
       });
 
@@ -143,15 +151,17 @@ export default function CandidatePayments() {
           setProcessingAppId(app.id);
           try {
             // 4. Authoritative server-side signature verification
+            const freshAuthHeaders = await getCandidatePaymentAuthHeaders();
             const verifyRes = await fetch(`${API_BASE_URL}/api/v1/integration/rms/payment/verify`, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: freshAuthHeaders,
               body: JSON.stringify({
                 applicationId: app.id,
                 candidateId: profile.id,
                 orderId: response.razorpay_order_id,
                 paymentId: response.razorpay_payment_id,
                 signature: response.razorpay_signature,
+                paymentType,
               }),
             });
 

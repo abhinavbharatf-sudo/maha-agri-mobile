@@ -9,6 +9,7 @@ import {
   ChevronRight, Info, Check, MessageSquare
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase/client';
+import { getCandidateDocumentSignedUrl } from '../lib/api';
 import {
   startInterviewSession,
   endInterviewSession,
@@ -95,7 +96,9 @@ export default function HRInterviewWorkspace() {
   // Booking & Session Data
   const [booking, setBooking] = useState<BookingDetails | null>(null);
   const [session, setSession] = useState<InterviewSession | null>(null);
-  const [resumeUrl, setResumeUrl] = useState<string | null>(null);
+  const [resumeStoragePath, setResumeStoragePath] = useState<string | null>(null);
+  const [openingResume, setOpeningResume] = useState<boolean>(false);
+  const [resumeError, setResumeError] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -189,10 +192,7 @@ export default function HRInterviewWorkspace() {
             .maybeSingle();
 
           if (docData?.storage_path) {
-            const { data: publicUrlData } = supabase.storage
-              .from('rms-documents')
-              .getPublicUrl(docData.storage_path);
-            setResumeUrl(publicUrlData.publicUrl);
+            setResumeStoragePath(docData.storage_path);
           }
         } catch {
           // Non-blocking resume fetch
@@ -588,16 +588,37 @@ export default function HRInterviewWorkspace() {
                     {cand.email}
                   </span>
                 )}
-                {resumeUrl && (
-                  <a
-                    href={resumeUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex items-center gap-1 text-blue-700 hover:text-blue-900 font-semibold underline decoration-blue-300"
-                  >
-                    <FileText className="w-3 h-3" />
-                    <span>View Submitted Resume</span>
-                  </a>
+                {resumeStoragePath && (
+                  <div className="inline-flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={openingResume}
+                      onClick={async () => {
+                        setResumeError(null);
+                        setOpeningResume(true);
+                        try {
+                          const { url, error: signedErr } = await getCandidateDocumentSignedUrl(resumeStoragePath, 300, 'staff');
+                          if (signedErr || !url) {
+                            setResumeError(signedErr || 'Unable to generate temporary signed resume link.');
+                            return;
+                          }
+                          const opened = window.open(url, '_blank', 'noopener,noreferrer');
+                          if (!opened) {
+                            setResumeError('Pop-up blocked by browser. Please allow pop-ups to open resume.');
+                          }
+                        } finally {
+                          setOpeningResume(false);
+                        }
+                      }}
+                      className="flex items-center gap-1 text-blue-700 hover:text-blue-900 font-semibold underline decoration-blue-300 disabled:opacity-60"
+                    >
+                      <FileText className="w-3 h-3" />
+                      <span>{openingResume ? 'Opening Resume...' : 'View Submitted Resume'}</span>
+                    </button>
+                    {resumeError && (
+                      <span className="text-[11px] font-medium text-red-600">({resumeError})</span>
+                    )}
+                  </div>
                 )}
               </div>
             </div>

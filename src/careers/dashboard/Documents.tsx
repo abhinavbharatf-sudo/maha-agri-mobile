@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
@@ -13,6 +13,7 @@ import {
   getMyInterviewBookings,
   getMyAllAppointmentLetters,
   uploadCandidateDocument,
+  getCandidateDocumentSignedUrl,
 } from '../lib/api';
 import type {
   RmsApplicationWithDetails,
@@ -21,12 +22,19 @@ import type {
   RmsInterviewBooking,
   RmsAppointmentLetter,
   RmsInterviewSlot,
+  RmsJobPosting,
 } from '../lib/types';
 import {
   evaluateApplicationRecruitmentJourney,
   type ApplicationRecruitmentJourney,
   PREREQUISITE_LOCK_MESSAGES,
 } from '../lib/recruitmentLifecycle';
+
+interface NormalizedRequiredDoc {
+  type: string;
+  label: string;
+  mandatory?: boolean;
+}
 
 const DOC_STATUS: Record<string, { label: string; icon: React.ElementType; color: string; bg: string }> = {
   pending:             { label: 'Pending Upload',   icon: Clock,          color: 'text-amber-700',  bg: 'bg-amber-50' },
@@ -36,12 +44,32 @@ const DOC_STATUS: Record<string, { label: string; icon: React.ElementType; color
   correction_required: { label: 'Needs Correction', icon: AlertTriangle,  color: 'text-orange-700', bg: 'bg-orange-50' },
 };
 
-const REQUIRED_DOCS = [
-  { type: 'photo',         label: 'Passport Photo' },
-  { type: 'aadhaar',       label: 'Aadhaar Card' },
-  { type: 'qualification', label: 'Educational Certificate' },
-  { type: 'caste',         label: 'Caste Certificate (if applicable)' },
+// Fallback required docs for jobs without explicit configuration
+const FALLBACK_REQUIRED_DOCS: NormalizedRequiredDoc[] = [
+  { type: 'photo',         label: 'Passport Photo',                  mandatory: true },
+  { type: 'aadhaar',       label: 'Aadhaar Card',                    mandatory: true },
+  { type: 'qualification', label: 'Educational Certificate',         mandatory: true },
+  { type: 'caste',         label: 'Caste Certificate (if applicable)', mandatory: false },
 ];
+
+// Extract dynamic required documents from job_posting.required_documents
+function getRequiredDocs(job: RmsJobPosting | undefined): NormalizedRequiredDoc[] {
+  const reqDocs = job?.required_documents;
+  if (!Array.isArray(reqDocs) || reqDocs.length === 0) return FALLBACK_REQUIRED_DOCS;
+
+  const docs: NormalizedRequiredDoc[] = reqDocs.map((doc: any) => {
+    if (typeof doc === 'string') {
+      return { type: doc, label: doc.charAt(0).toUpperCase() + doc.slice(1), mandatory: true };
+    }
+    return {
+      type: doc.key || doc.type || doc.label,
+      label: doc.label || doc.type || doc.key || 'Document',
+      mandatory: doc.mandatory !== false && doc.required !== false,
+    };
+  });
+
+  return docs.length > 0 ? docs : FALLBACK_REQUIRED_DOCS;
+}
 
 export default function CandidateDocuments() {
   const { user, profile } = useCandidateAuth();
@@ -108,9 +136,30 @@ export default function CandidateDocuments() {
   const activeJourney = selectedAppData ? journeys[selectedAppData.id] : null;
   const docStage = activeJourney?.stages.find(s => s.id === 'document_verification');
   const isDocStageLocked = !docStage || docStage.isLocked;
+  // Unconditional top-level hook (avoids Rules-of-Hooks crash on loading/empty transitions)
+  const requiredDocs = useMemo(
+    () => getRequiredDocs(selectedAppData?.job_posting),
+    [selectedAppData?.job_posting]
+  );
 
   const appDocs = documents.filter(d => d.application_id === selectedApp);
   const uploadedTypes = new Set(appDocs.map(d => d.document_type));
+
+  const [docViewError, setDocViewError] = useState<string | null>(null);
+
+  const handleOpenDocument = async (storagePath?: string | null) => {
+    if (!storagePath) return;
+    setDocViewError(null);
+    const { url, error } = await getCandidateDocumentSignedUrl(storagePath, 300, 'candidate');
+    if (error || !url) {
+      setDocViewError(error || 'Unable to generate secure document link. Please refresh and try again.');
+      return;
+    }
+    const opened = window.open(url, '_blank', 'noopener,noreferrer');
+    if (!opened) {
+      setDocViewError('Pop-up blocked by browser. Please allow pop-ups to view your document.');
+    }
+  };
 
   const handleUpload = async (docType: string, docLabel: string, file: File) => {
     if (!user || !profile || !selectedApp || isDocStageLocked) return;
@@ -156,6 +205,20 @@ export default function CandidateDocuments() {
           <span className="transition-transform duration-200 group-hover:-translate-x-1">←</span> Back to Dashboard
         </Link>
       </div>
+
+      {docViewError && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700">
+          <span>{docViewError}</span>
+          <button
+            type="button"
+            onClick={() => setDocViewError(null)}
+            className="text-red-500 hover:text-red-700 shrink-0"
+            aria-label="Dismiss document error"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Application selector */}
       {applications.length > 1 && (
@@ -241,10 +304,11 @@ export default function CandidateDocuments() {
       ) : (
         /* Document upload list */
         <div className="space-y-3">
-          {REQUIRED_DOCS.map((req, idx) => {
+          {requiredDocs.map((req, idx) => {
             const uploaded = appDocs.find(d => d.document_type === req.type);
             const cfg = DOC_STATUS[uploaded?.status ?? 'pending'];
             const Icon = cfg.icon;
+            const isMandatory = req.mandatory !== false;
             return (
               <motion.div key={req.type}
                 initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: idx * 0.06 }}
@@ -255,7 +319,7 @@ export default function CandidateDocuments() {
                     <Icon className={`w-5 h-5 ${cfg.color}`} />
                   </div>
                   <div className="flex-1 min-w-0">
-                    <p className="font-semibold text-slate-900 text-sm">{req.label}</p>
+                    <p className="font-semibold text-slate-900 text-sm">{req.label} {isMandatory && <span className="text-red-500 ml-1">*</span>}</p>
                     <p className={`text-xs font-semibold mt-0.5 ${cfg.color}`}>{cfg.label}</p>
                     {uploaded?.file_name && (
                       <p className="text-xs text-slate-400 truncate mt-0.5">{uploaded.file_name}</p>
@@ -266,10 +330,14 @@ export default function CandidateDocuments() {
                   </div>
                   <div className="shrink-0 flex items-center gap-2">
                     {uploaded?.storage_path && (
-                      <a href={uploaded.storage_path} target="_blank" rel="noreferrer"
-                        className="p-2 rounded-lg bg-slate-50 hover:bg-slate-100 text-slate-600 transition-colors">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenDocument(uploaded.storage_path)}
+                        title="Open document securely"
+                        className="p-2 rounded-lg bg-slate-50 hover:bg-slate-100 text-slate-600 transition-colors"
+                      >
                         <ExternalLink className="w-4 h-4" />
-                      </a>
+                      </button>
                     )}
                     {(!uploaded || uploaded.status === 'pending' || uploaded.status === 'correction_required' || uploaded.status === 'rejected') && (
                       <label className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer transition-all ${

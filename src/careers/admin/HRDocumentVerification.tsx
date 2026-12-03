@@ -9,6 +9,7 @@ import {
   verifyDocument,
   rejectDocument,
   requestDocumentCorrection,
+  getCandidateDocumentSignedUrl,
 } from '../lib/api';
 import type { RmsCandidateDocument, RmsCandidateProfile, ApplicationStatus } from '../lib/types';
 import { useAuth } from '../../lib/auth/AuthContext';
@@ -50,6 +51,27 @@ export default function HRDocumentVerification() {
   const [search, setSearch] = useState('');
   const [rejectModal, setRejectModal] = useState<{ id: string; mode: 'reject' | 'correction' } | null>(null);
   const [rejectReason, setRejectReason] = useState('');
+  const [openingDocId, setOpeningDocId] = useState<string | null>(null);
+  const [docViewError, setDocViewError] = useState<string | null>(null);
+
+  const handleOpenDocument = async (doc: DocWithRelations) => {
+    if (!doc.storage_path) return;
+    setDocViewError(null);
+    setOpeningDocId(doc.id);
+    try {
+      const { url, error } = await getCandidateDocumentSignedUrl(doc.storage_path, 300, 'staff');
+      if (error || !url) {
+        setDocViewError(error || 'Failed to generate temporary signed document URL.');
+        return;
+      }
+      const opened = window.open(url, '_blank', 'noopener,noreferrer');
+      if (!opened) {
+        setDocViewError('Pop-up blocked by browser. Please allow pop-ups to preview candidate documents.');
+      }
+    } finally {
+      setOpeningDocId(null);
+    }
+  };
 
   const load = useCallback(() => {
     setLoading(true);
@@ -145,6 +167,19 @@ export default function HRDocumentVerification() {
       </div>
 
       {/* Document cards */}
+      {docViewError && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-semibold text-red-700">
+          <span>{docViewError}</span>
+          <button
+            type="button"
+            onClick={() => setDocViewError(null)}
+            className="text-red-500 hover:text-red-700 shrink-0"
+            aria-label="Dismiss error"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
       {loading ? (
         <div className="space-y-3">{[1,2,3,4].map(i => (
           <div key={i} className="bg-white rounded-xl border border-primary-100 h-24 animate-pulse" />
@@ -218,11 +253,14 @@ export default function HRDocumentVerification() {
                     {/* Actions */}
                     <div className="flex items-center gap-2 shrink-0 flex-wrap">
                       {doc.storage_path && (
-                        <a href={doc.storage_path} target="_blank" rel="noreferrer"
-                          className="flex items-center gap-1 text-xs font-semibold px-3 py-1.5 rounded-full border border-primary-200 text-primary-600 hover:bg-primary-50 transition-colors">
-                          <ExternalLink className="w-3.5 h-3.5" />
+                        <button
+                          type="button"
+                          disabled={openingDocId === doc.id}
+                          onClick={() => handleOpenDocument(doc)}
+                          className="flex items-center gap-1 text-xs font-semibold px-3 py-1.5 rounded-full border border-primary-200 text-primary-600 hover:bg-primary-50 transition-colors disabled:opacity-60">
+                          {openingDocId === doc.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ExternalLink className="w-3.5 h-3.5" />}
                           View
-                        </a>
+                        </button>
                       )}
 
                       {(doc.status === 'uploaded' || doc.status === 'pending') && (

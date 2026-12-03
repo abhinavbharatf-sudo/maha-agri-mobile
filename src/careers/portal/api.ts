@@ -47,6 +47,7 @@ export async function submitCandidateApplication({
   declarationText,
   declarationData,
 }: SubmitCandidateApplicationParams): Promise<SubmissionResult> {
+  // Declared once at function entry to prevent Temporal Dead Zone (TDZ) in inner blocks
   const nowIso = new Date().toISOString();
   if (declarationData) {
     if (!declarationData.statutory_declaration_accepted || !declarationData.final_acknowledgement_accepted) {
@@ -236,7 +237,6 @@ export async function submitCandidateApplication({
 
     const dummyAppNum = `ABF-APP-TEST-${Math.floor(100000 + Math.random() * 900000)}`;
     const dummyAppId = `dummy-app-${Date.now()}`;
-    const nowIso = new Date().toISOString();
 
     if (typeof window !== 'undefined') {
       try {

@@ -32,7 +32,7 @@ import {
 } from 'lucide-react';
 import type { RmsJobPosting, RmsInterviewSlot, RmsInterviewBooking } from '../../lib/types';
 import { useCandidateAuth } from '../../lib/CandidateAuthContext';
-import { getMyInterviewBooking, listAvailableSlots, bookApplicationToSlot, getMyPayments, resolveCandidateApplication } from '../../lib/api';
+import { getMyInterviewBooking, listAvailableSlots, bookApplicationToSlot, getMyPayments, resolveCandidateApplication, getCandidatePaymentAuthHeaders } from '../../lib/api';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:4000';
 
@@ -242,16 +242,22 @@ export default function Step4Confirmation({
     setPaymentError(null);
 
     try {
+      const authHeaders = await getCandidatePaymentAuthHeaders();
+      if (!authHeaders.Authorization) {
+        throw new Error('Authentication session expired. Please sign in again to complete online payment.');
+      }
+
       // 1. Create order on authoritative NestJS backend
       const res = await fetch(`${API_BASE_URL}/api/v1/integration/rms/payment/orders`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: JSON.stringify({
           applicationId,
           candidateId: profile?.id,
           customerName: profile?.full_name || '',
           customerPhone: profile?.mobile || '',
           customerEmail: profile?.email || '',
+          paymentType: 'application_fee',
         }),
       });
 
@@ -285,15 +291,17 @@ export default function Step4Confirmation({
           setPaymentProcessing(true);
           try {
             // Authoritative server-side signature verification
+            const freshAuthHeaders = await getCandidatePaymentAuthHeaders();
             const verifyRes = await fetch(`${API_BASE_URL}/api/v1/integration/rms/payment/verify`, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: freshAuthHeaders,
               body: JSON.stringify({
                 applicationId,
                 candidateId: profile?.id,
                 orderId: response.razorpay_order_id,
                 paymentId: response.razorpay_payment_id,
                 signature: response.razorpay_signature,
+                paymentType: 'application_fee',
               }),
             });
 

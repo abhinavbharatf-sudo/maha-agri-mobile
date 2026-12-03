@@ -8,6 +8,16 @@ import { sendInterviewConfirmedTemplate } from '../../services/whatsappService';
 import { syncProfileToLead } from '../../crm/lib/api';
 import { isDummyOtpMode } from './dummyOtp';
 import { broadcastJobUpdate } from './jobEvents';
+
+export async function getCandidatePaymentAuthHeaders(): Promise<Record<string, string>> {
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const staffSession = candidateSession ? null : (await supabase.auth.getSession()).data.session;
+  const accessToken = candidateSession?.access_token || staffSession?.access_token;
+  return {
+    'Content-Type': 'application/json',
+    ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+  };
+}
 import type {
   RmsCandidateProfile,
   RmsCampaign,
@@ -1385,14 +1395,38 @@ export async function getApplicationPayments(applicationId: string) {
 export async function initiateApplicationPayment(
   applicationId: string,
   amount: number,
+  gateway?: 'razorpay' | 'cashfree' | 'manual',
+  feeLabel?: string,
+): Promise<{ data: RmsPayment | null; error: string | null }>;
+export async function initiateApplicationPayment(
+  applicationId: string,
+  paymentType?: 'application_fee' | 'onboarding_fee',
+  gateway?: 'razorpay' | 'cashfree' | 'manual',
+  feeLabel?: string,
+): Promise<{ data: RmsPayment | null; error: string | null }>;
+export async function initiateApplicationPayment(
+  applicationId: string,
+  amountOrPaymentType: number | 'application_fee' | 'onboarding_fee' = 'application_fee',
   gateway: 'razorpay' | 'cashfree' | 'manual' = 'razorpay',
-  feeLabel: string = 'Application Processing Fee',
-) {
-  // Check if an existing pending or success payment already exists for this application
-  const { data: existing } = await supabase
+  feeLabel?: string,
+): Promise<{ data: RmsPayment | null; error: string | null }> {
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+
+  const isNumericLegacyCall = typeof amountOrPaymentType === 'number';
+  const inferredPaymentType: 'application_fee' | 'onboarding_fee' = isNumericLegacyCall
+    ? (/onboarding/i.test(feeLabel ?? '') ? 'onboarding_fee' : 'application_fee')
+    : amountOrPaymentType;
+  const defaultLabel = inferredPaymentType === 'onboarding_fee'
+    ? 'Onboarding Verification Fee'
+    : 'Application Processing Fee';
+
+  // Check if an existing pending or success payment already exists for this application and type
+  const { data: existing } = await client
     .from('rms_payments' as never)
     .select('id, status, amount, created_at')
     .eq('application_id', applicationId)
+    .eq('payment_type', inferredPaymentType)
     .in('status', ['pending', 'initiated', 'success'])
     .maybeSingle();
 
@@ -1400,14 +1434,34 @@ export async function initiateApplicationPayment(
     return { data: existing as RmsPayment, error: null };
   }
 
-  const { data, error } = await supabase
+  let amount = isNumericLegacyCall ? Math.max(0, Number(amountOrPaymentType) || 0) : 0;
+  const { data: app } = await client
+    .from('rms_applications' as never)
+    .select(`
+      id,
+      job_posting:rms_job_postings(application_fee_amount, onboarding_fee_amount)
+    `)
+    .eq('id', applicationId)
+    .maybeSingle();
+
+  const appJob = (app as { job_posting?: { application_fee_amount?: number; onboarding_fee_amount?: number } | null } | null)?.job_posting;
+  if (appJob) {
+    const authoritativeAmount = inferredPaymentType === 'application_fee'
+      ? Number(appJob.application_fee_amount ?? 0)
+      : Number(appJob.onboarding_fee_amount ?? 0);
+    if (authoritativeAmount > 0 || !isNumericLegacyCall) {
+      amount = authoritativeAmount;
+    }
+  }
+
+  const { data, error } = await client
     .from('rms_payments' as never)
     .insert({
       application_id: applicationId,
-      payment_type: 'application_fee',
+      payment_type: inferredPaymentType,
       amount,
       currency: 'INR',
-      fee_label: feeLabel,
+      fee_label: feeLabel ?? defaultLabel,
       gateway,
       status: 'pending',
     } as never)
@@ -2681,6 +2735,85 @@ export async function getMyAllAppointmentLetters(candidateId: string) {
   return { data: (data ?? []) as (RmsAppointmentLetter & { application?: RmsApplicationWithDetails })[], error };
 }
 
+export type CandidateDocClientScope = 'auto' | 'candidate' | 'staff';
+
+export function extractCandidateDocObjectPath(storagePath: string): string {
+  const trimmed = (storagePath || '').trim();
+  if (!trimmed) return '';
+  let candidateKey = '';
+  if (!/^https?:\/\//i.test(trimmed)) {
+    candidateKey = trimmed.replace(/^\/+/, '').replace(/^candidate-docs\//i, '');
+  } else {
+    const marker = '/candidate-docs/';
+    const idx = trimmed.indexOf(marker);
+    if (idx === -1) return '';
+    const tail = trimmed.slice(idx + marker.length).split('?')[0];
+    try {
+      candidateKey = decodeURIComponent(tail);
+    } catch {
+      candidateKey = tail;
+    }
+  }
+  const normalized = candidateKey.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!normalized || normalized.split('/').some((seg) => seg === '..' || seg === '.')) {
+    return '';
+  }
+  return normalized;
+}
+
+export async function getCandidateDocumentSignedUrl(
+  storagePath: string,
+  expiresInSeconds: number = 300,
+  clientScope: CandidateDocClientScope = 'auto',
+): Promise<{ url: string | null; error: string | null }> {
+  const objectKey = extractCandidateDocObjectPath(storagePath);
+  if (!objectKey) {
+    return { url: null, error: 'Invalid document storage path.' };
+  }
+  const ttl = Number.isFinite(expiresInSeconds)
+    ? Math.min(3600, Math.max(1, Math.floor(expiresInSeconds)))
+    : 300;
+
+  let client = supabase;
+  if (clientScope === 'candidate') {
+    const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+    if (!candidateSession) {
+      return { url: null, error: 'Candidate authentication session required to view this document.' };
+    }
+    client = candidateSupabase;
+  } else if (clientScope === 'staff') {
+    const staffSession = (await supabase.auth.getSession()).data.session;
+    if (!staffSession) {
+      return { url: null, error: 'Staff authentication session required to view candidate documents.' };
+    }
+    client = supabase;
+  } else {
+    const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+    if (candidateSession) {
+      client = candidateSupabase;
+    } else {
+      const staffSession = (await supabase.auth.getSession()).data.session;
+      if (!staffSession) {
+        return { url: null, error: 'Authentication session required to access private documents.' };
+      }
+      client = supabase;
+    }
+  }
+
+  try {
+    const { data, error } = await client.storage
+      .from('candidate-docs')
+      .createSignedUrl(objectKey, ttl);
+
+    if (error || !data?.signedUrl) {
+      return { url: null, error: error?.message || 'Failed to generate secure document URL.' };
+    }
+    return { url: data.signedUrl, error: null };
+  } catch (err: any) {
+    return { url: null, error: err?.message || 'Unexpected error generating document URL.' };
+  }
+}
+
 export async function uploadCandidateDocument(
   userId: string,
   candidateId: string,
@@ -2691,16 +2824,16 @@ export async function uploadCandidateDocument(
 ) {
   const ext = file.name.split('.').pop() ?? 'bin';
   const path = `${userId}/${applicationId}/${documentType}-${Date.now()}.${ext}`;
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
 
-  const { error: uploadErr } = await supabase.storage
+  const { error: uploadErr } = await client.storage
     .from('candidate-docs')
     .upload(path, file, { upsert: true });
 
   if (uploadErr) return { data: null, error: uploadErr };
 
-  const { data: { publicUrl } } = supabase.storage.from('candidate-docs').getPublicUrl(path);
-
-  const { data, error } = await supabase
+  const { data, error } = await client
     .from('rms_candidate_documents' as never)
     .upsert([{
       candidate_id: candidateId,
@@ -2708,7 +2841,7 @@ export async function uploadCandidateDocument(
       document_type: documentType,
       document_label: documentLabel,
       file_name: file.name,
-      storage_path: publicUrl,
+      storage_path: path,
       status: 'uploaded',
     }], { onConflict: 'candidate_id,application_id,document_type' })
     .select()
@@ -3879,17 +4012,21 @@ export async function signProvisionalAppointmentLetter(
   letterId: string,
   legalName: string,
   signatureData: string,
-  otpCode: string
+  otpCode: string,
+  challengeId?: string
 ): Promise<{ data: any; error: string | null }> {
-  const { data, error } = await supabase.rpc('rms_sign_provisional_appointment_letter', {
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+  const { data, error } = await client.rpc('rms_sign_provisional_appointment_letter', {
     p_letter_id: letterId,
     p_legal_name: legalName,
     p_signature_data: signatureData,
     p_otp_code: otpCode,
-  });
+    p_challenge_id: challengeId || null,
+  } as never);
 
   if (error) return { data: null, error: error.message };
-  if (data && data.success === false) return { data: null, error: data.error };
+  if (data && (data as any).success === false) return { data: null, error: (data as any).error };
   return { data, error: null };
 }
 
