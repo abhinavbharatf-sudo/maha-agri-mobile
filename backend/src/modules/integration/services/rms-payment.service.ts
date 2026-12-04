@@ -543,7 +543,7 @@ export class RmsPaymentService {
     const nextStep =
       paymentType === 'onboarding_fee'
         ? 'Training allocation can now proceed.'
-        : 'You can now log in to select your interview slot.';
+        : 'Check your Candidate Dashboard for screening progress and interview scheduling updates.';
 
     if (phone) {
       try {

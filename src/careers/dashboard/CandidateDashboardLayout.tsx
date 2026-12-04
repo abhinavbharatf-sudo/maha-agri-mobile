@@ -9,7 +9,7 @@ import {
   Phone, AlertTriangle, Send, Star, ExternalLink, Globe, Search, Users
 } from 'lucide-react';
 import { useCandidateAuth } from '../lib/CandidateAuthContext';
-import { getMyApplications } from '../lib/api';
+import { getMyApplications, listMyNotifications } from '../lib/api';
 import OTPLoginModal from '../components/OTPLoginModal';
 
 interface NavItem {
@@ -72,9 +72,10 @@ export default function CandidateDashboardLayout() {
   // Bilingual display state
   const [currentLang, setCurrentLang] = useState<'mr' | 'en'>('en');
 
-  // Application count for sidebar badge
+  // Application count & unread notifications for sidebar badge
   const [appCount, setAppCount] = useState<number>(0);
   const [candidateApps, setCandidateApps] = useState<any[]>([]);
+  const [unreadNotifCount, setUnreadNotifCount] = useState<number>(0);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const searchRef = useRef<HTMLDivElement>(null);
@@ -111,8 +112,11 @@ export default function CandidateDashboardLayout() {
           setCandidateApps(res.data);
         }
       }).catch(() => {});
+      listMyNotifications(20).then(res => {
+        setUnreadNotifCount((res.data ?? []).filter(n => !n.is_read).length);
+      }).catch(() => {});
     }
-  }, [profile?.id]);
+  }, [profile?.id, location.pathname]);
 
   if (loading) {
     return (
@@ -186,7 +190,7 @@ export default function CandidateDashboardLayout() {
     { path: '/candidate/payments',       label: 'Payments',              icon: CreditCard },
     { path: '/candidate/documents',      label: 'Documents',             icon: FolderOpen },
     { path: '/candidate/letters',        label: 'Letters & Certificates',icon: Award },
-    { path: '/candidate/notifications',  label: 'Notifications',         icon: Bell, showNotifBadge: true },
+    { path: '/candidate/notifications',  label: 'Notifications',         icon: Bell, showNotifBadge: unreadNotifCount > 0 },
     { path: '#support',                  label: 'Support / Grievance',   icon: Headphones, isAction: 'support' },
     { path: '#feedback',                 label: 'Feedback',              icon: Star, isAction: 'feedback' },
   ];

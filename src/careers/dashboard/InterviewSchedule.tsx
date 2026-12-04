@@ -43,6 +43,7 @@ import {
   resolveConfiguredInterviewDuration,
   formatChipDate,
 } from '../lib/interviewLifecycle';
+import { isInterviewBookingUnlockedForApplication } from '../lib/recruitmentLifecycle';
 import type {
   RmsInterviewBooking,
   RmsInterviewSlot,
@@ -215,7 +216,9 @@ export default function InterviewSchedule() {
 
       const eligibleApps = currentApps.filter(app => {
         if (bookedAppIds.has(app.id)) return false;
-        return ['submitted', 'interview_slot_pending'].includes(app.status);
+        if (!['submitted', 'payment_successful', 'interview_slot_pending'].includes(app.status)) return false;
+        const gate = isInterviewBookingUnlockedForApplication(app, app.job_posting, 'hr_screening');
+        return gate.unlocked;
       });
 
       if (eligibleApps.length > 0) {
@@ -246,6 +249,14 @@ export default function InterviewSchedule() {
 
   // Handle direct slot booking for unbooked applications
   const handleBookSlot = async (applicationId: string, slotId: string) => {
+    const targetApp = applications.find(a => a.id === applicationId);
+    if (targetApp) {
+      const gate = isInterviewBookingUnlockedForApplication(targetApp, targetApp.job_posting, 'hr_screening');
+      if (!gate.unlocked) {
+        setError(gate.reason || 'Interview slot booking is locked until HR screening and official invitation delivery complete.');
+        return;
+      }
+    }
     setBookingSlotId(slotId);
     setError(null);
     setSuccessMessage(null);
@@ -596,6 +607,55 @@ export default function InterviewSchedule() {
           </button>
         </div>
       )}
+
+      {/* ── 2B. HR APPLICATION SCREENING / INVITATION LOCK NOTICES ────────── */}
+      {(() => {
+        const bookedIds = new Set(bookings.filter(b => b.attendance_status !== 'rescheduled').map(b => b.application_id));
+        const lockedApps = applications
+          .map(app => ({
+            app,
+            gate: isInterviewBookingUnlockedForApplication(app, app.job_posting, 'hr_screening'),
+          }))
+          .filter(({ app, gate }) =>
+            !bookedIds.has(app.id) &&
+            app.status !== 'draft' &&
+            app.status !== 'rejected' &&
+            app.status !== 'withdrawn' &&
+            gate.mode === 'hr_screening' &&
+            !gate.unlocked
+          );
+
+        if (lockedApps.length === 0) return null;
+        return (
+          <div className="space-y-2">
+            {lockedApps.map(({ app, gate }) => (
+              <div
+                key={app.id}
+                className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl flex items-start justify-between gap-3 flex-wrap text-xs text-amber-950"
+              >
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold">
+                      {app.job_posting?.title || 'Job Position'} ({app.application_number}) — HR Screening Gate Active
+                    </p>
+                    <p className="text-amber-800 mt-0.5">{gate.reason}</p>
+                  </div>
+                </div>
+                {gate.screeningStatus === 'more_info_requested' && (
+                  <Link
+                    to="/candidate/dashboard#more-info"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold shrink-0"
+                  >
+                    <span>Respond to HR Request</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </Link>
+                )}
+              </div>
+            ))}
+          </div>
+        );
+      })()}
 
       {/* ── 3. COMPACT REAL-DATA SUMMARY METRICS ──────────────────────────── */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">

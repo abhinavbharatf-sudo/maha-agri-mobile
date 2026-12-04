@@ -23,11 +23,11 @@ import {
   listAllJobs, upsertJob, listWorkflowTemplates, archiveJob, duplicateJob,
   setJobStatus, toggleJobFeatured, toggleJobUrgent, reorderJobs,
   bulkJobStatus, bulkArchiveJobs, getJobStats, getJobAnalytics,
-  getJobHealth, type JobHealthData,
+  getJobHealth, changeJobRecruitmentMode, listJobRecruitmentModeAudit, type JobHealthData,
 } from '../lib/api';
 import type {
   RmsJobPosting, RmsWorkflowTemplate, RmsWorkflowStage, RmsJobStats, RmsJobAnalytics,
-  JobLocationType, VacancyAllocationsConfig,
+  InterviewWorkflowMode, RmsJobRecruitmentModeAudit,
 } from '../lib/types';
 import {
   EMPLOYMENT_TYPE_LABELS, JOB_STATUS_OPTIONS, JOB_STATUS_CONFIG,
@@ -79,6 +79,7 @@ const EMPTY_JOB: Partial<RmsJobPosting> = {
   vacancy_allocations: {},
   multiple_locations_config: null,
   auto_calculate_vacancies: false,
+  interview_workflow_mode: 'hr_screening',
   questionnaire: null,
 };
 
@@ -208,6 +209,12 @@ export default function HRJobPostingEditor() {
   const [archiveTarget, setArchiveTarget] = useState<RmsJobPosting | null>(null);
   const [archiving, setArchiving] = useState(false);
   const [archiveError, setArchiveError] = useState<string | null>(null);
+
+  // Per-Job Interview Workflow Mode switching state
+  const [originalWorkflowMode, setOriginalWorkflowMode] = useState<InterviewWorkflowMode | null>(null);
+  const [modeSwitchScope, setModeSwitchScope] = useState<'new_only' | 'new_and_eligible_unprocessed'>('new_only');
+  const [modeSwitchReason, setModeSwitchReason] = useState('');
+  const [modeAuditLogs, setModeAuditLogs] = useState<RmsJobRecruitmentModeAudit[]>([]);
 
   // Quick action menu
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
@@ -364,10 +371,34 @@ export default function HRJobPostingEditor() {
 
     const payload = {
       ...formData,
+      interview_workflow_mode: (formData.interview_workflow_mode || 'hr_screening') as InterviewWorkflowMode,
       eligibility_criteria: currentEligibility,
       skills_required: currentSkills,
       required_documents: currentDocs,
     };
+
+    // Enforce audited RPC transition when modifying an existing job's interview workflow mode
+    if (formData.id && originalWorkflowMode && payload.interview_workflow_mode !== originalWorkflowMode) {
+      if (!modeSwitchReason.trim()) {
+        setSaving(false);
+        setActiveTab('workflow');
+        return setError('A mandatory reason is required to switch the interview workflow mode on an existing position.');
+      }
+      const modeRes = await changeJobRecruitmentMode(
+        formData.id,
+        payload.interview_workflow_mode,
+        modeSwitchScope,
+        modeSwitchReason.trim()
+      );
+      if (modeRes.error) {
+        setSaving(false);
+        setActiveTab('workflow');
+        return setError(modeRes.error);
+      }
+      setOriginalWorkflowMode(payload.interview_workflow_mode);
+      setModeSwitchReason('');
+      listJobRecruitmentModeAudit(formData.id).then(res => setModeAuditLogs(res.data ?? []));
+    }
     if (!payload.slug?.trim() && payload.title?.trim()) payload.slug = generateSlug(payload.title);
     if (!payload.id && !payload.created_by) {
       const { data: { user } } = await supabase.auth.getUser();
@@ -486,10 +517,18 @@ export default function HRJobPostingEditor() {
       ),
       location_questions: job.location_questions || job.vacancy_allocations?.location_questions || null,
       auto_calculate_vacancies: !!job.auto_calculate_vacancies,
+      interview_workflow_mode: job.interview_workflow_mode || 'hr_screening',
       multiple_locations_config: job.multiple_locations_config || job.vacancy_allocations?.multiple_locations_config || null,
       vacancy_allocations: job.vacancy_allocations || {},
       questionnaire: job.questionnaire || (job.vacancy_allocations as any)?.questionnaire || null,
     });
+    setOriginalWorkflowMode(job.interview_workflow_mode || 'hr_screening');
+    setModeSwitchScope('new_only');
+    setModeSwitchReason('');
+    setModeAuditLogs([]);
+    if (job.id) {
+      listJobRecruitmentModeAudit(job.id).then(res => setModeAuditLogs(res.data ?? []));
+    }
     setEligInput('');
     setDocInput('');
     setSkillInput('');
@@ -1296,6 +1335,135 @@ export default function HRJobPostingEditor() {
                     <GitBranch className="w-4 h-4 text-primary-600" /> Recruitment Lifecycle Workflow &amp; Badges
                   </h4>
                   <p className="text-xs text-primary-500 mt-0.5">Select system recruitment templates and configure dynamic badges and custom recruitment steps.</p>
+                </div>
+
+                {/* Per-Job Interview Workflow Mode Selector (Mode A vs Mode B) */}
+                <div className="bg-white border border-primary-200 rounded-xl p-4 space-y-3">
+                  <div>
+                    <h5 className="text-xs font-bold text-primary-900 uppercase tracking-wider">
+                      Per-Job Interview Booking Control Mode
+                    </h5>
+                    <p className="text-xs text-primary-500 mt-0.5">
+                      Choose whether applicants can book an interview slot immediately upon submission/payment, or must first clear HR screening &amp; receive a 5-day WhatsApp invitation.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => set('interview_workflow_mode', 'hr_screening')}
+                      className={`text-left p-3.5 rounded-xl border-2 transition-all ${
+                        (formData.interview_workflow_mode || 'hr_screening') === 'hr_screening'
+                          ? 'border-emerald-600 bg-emerald-50/70 shadow-xs'
+                          : 'border-primary-100 hover:border-primary-300 bg-white'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className="text-xs font-bold text-primary-900">Mode B: HR Application Screening</span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">Recommended</span>
+                      </div>
+                      <p className="text-[11px] text-primary-600 leading-relaxed">
+                        Candidate submits application &rarr; enters HR Screening Queue &rarr; HR reviews / shortlists &rarr; Official WhatsApp Invitation (5-day window) unlocks Interview Slot Booking.
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => set('interview_workflow_mode', 'direct_interview')}
+                      className={`text-left p-3.5 rounded-xl border-2 transition-all ${
+                        formData.interview_workflow_mode === 'direct_interview'
+                          ? 'border-blue-600 bg-blue-50/70 shadow-xs'
+                          : 'border-primary-100 hover:border-primary-300 bg-white'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className="text-xs font-bold text-primary-900">Mode A: Direct Interview Booking</span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-100 text-blue-800">Walk-in / Fast Track</span>
+                      </div>
+                      <p className="text-[11px] text-primary-600 leading-relaxed">
+                        Candidate submits application &amp; completes applicable fee &rarr; Interview Slot Booking unlocks immediately without prior HR screening.
+                      </p>
+                    </button>
+                  </div>
+
+                  {formData.id && originalWorkflowMode && (formData.interview_workflow_mode || 'hr_screening') !== originalWorkflowMode && (
+                    <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl space-y-3">
+                      <div className="flex items-start gap-2 text-xs text-amber-900">
+                        <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                        <div>
+                          <p className="font-bold">Mid-Campaign Recruitment Mode Switch</p>
+                          <p className="text-[11px] text-amber-800 mt-0.5">
+                            Changing from <span className="font-mono font-bold">{originalWorkflowMode}</span> to <span className="font-mono font-bold">{formData.interview_workflow_mode}</span> will be logged in the workflow audit trail.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="block text-[11px] font-bold text-amber-900">Scope of Change</label>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                          <label className="flex items-start gap-2 p-2.5 bg-white rounded-lg border border-amber-200 cursor-pointer">
+                            <input
+                              type="radio"
+                              name="modeSwitchScope"
+                              checked={modeSwitchScope === 'new_only'}
+                              onChange={() => setModeSwitchScope('new_only')}
+                              className="mt-0.5"
+                            />
+                            <span>
+                              <span className="font-bold text-primary-900 block">New Submissions Only</span>
+                              <span className="text-[11px] text-primary-500">Existing submitted applications retain their original snapshot mode.</span>
+                            </span>
+                          </label>
+                          <label className="flex items-start gap-2 p-2.5 bg-white rounded-lg border border-amber-200 cursor-pointer">
+                            <input
+                              type="radio"
+                              name="modeSwitchScope"
+                              checked={modeSwitchScope === 'new_and_eligible_unprocessed'}
+                              onChange={() => setModeSwitchScope('new_and_eligible_unprocessed')}
+                              className="mt-0.5"
+                            />
+                            <span>
+                              <span className="font-bold text-primary-900 block">New + Eligible Unprocessed</span>
+                              <span className="text-[11px] text-primary-500">Also updates unbooked applications with no invitation issued yet.</span>
+                            </span>
+                          </label>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-amber-900 mb-1">Mandatory Reason for Audit Log *</label>
+                        <textarea
+                          rows={2}
+                          value={modeSwitchReason}
+                          onChange={e => setModeSwitchReason(e.target.value)}
+                          placeholder="Explain why interview workflow mode is being switched mid-campaign..."
+                          className="w-full text-xs border border-amber-300 rounded-lg px-3 py-2 bg-white focus:outline-none focus:border-amber-500"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {modeAuditLogs.length > 0 && (
+                    <div className="pt-2 border-t border-primary-100">
+                      <p className="text-[11px] font-bold text-primary-600 uppercase tracking-wider mb-1.5">
+                        Recent Mode Switch Audit History
+                      </p>
+                      <div className="space-y-1 max-h-32 overflow-y-auto">
+                        {modeAuditLogs.map(log => (
+                          <div key={log.id} className="text-[11px] bg-primary-50/60 border border-primary-100 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <span className="font-mono font-bold text-primary-800">{log.old_mode} &rarr; {log.new_mode}</span>
+                              <span className="text-primary-500 ml-1.5">({log.apply_scope}, {log.affected_count} updated)</span>
+                              {log.reason && <span className="text-primary-700 block truncate">{log.reason}</span>}
+                            </div>
+                            <span className="text-[10px] text-primary-400 shrink-0">
+                              {new Date(log.changed_at).toLocaleDateString('en-IN')}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Workflow Template selector */}

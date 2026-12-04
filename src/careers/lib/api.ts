@@ -4,10 +4,15 @@
 
 import { supabase, candidateSupabase } from '../../lib/supabase/client';
 import env from '../../lib/config/env';
-import { sendInterviewConfirmedTemplate } from '../../services/whatsappService';
+import {
+  sendInterviewConfirmedTemplate,
+  sendInterviewInvitationAction,
+} from '../../services/whatsappService';
+import type { Notification } from '../../lib/types/database';
 import { syncProfileToLead } from '../../crm/lib/api';
 import { isDummyOtpMode } from './dummyOtp';
 import { broadcastJobUpdate } from './jobEvents';
+import { isInterviewBookingUnlockedForApplication } from './recruitmentLifecycle';
 
 export async function getCandidatePaymentAuthHeaders(): Promise<Record<string, string>> {
   const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
@@ -59,6 +64,10 @@ import type {
   PositionInterviewStatus,
   PositionInterviewHistoryEntry,
   VacancyAllocationsConfig,
+  InterviewWorkflowMode,
+  RmsJobRecruitmentModeAudit,
+  RmsApplicationScreeningLog,
+  RmsInterviewInvitation,
 } from './types';
 import {
   getCurrentISTDateAndMinutes,
@@ -836,12 +845,20 @@ export async function upsertJob(job: Partial<RmsJobPosting>) {
     .select()
     .single();
 
-  // Graceful recovery: If PostgREST fails due to a missing column in the schema cache (e.g. auto_calculate_vacancies),
-  // strip the offending top-level column, preserve it inside vacancy_allocations JSONB, and retry automatically.
+  // Graceful recovery ONLY for optional JSONB metadata columns; fail closed for security-critical workflow columns (GAP-07)
   if (error && error.message) {
     const missingColMatch = error.message.match(/Could not find the '([^']+)' column of 'rms_job_postings' in the schema cache/i);
     if (missingColMatch && missingColMatch[1]) {
       const missingCol = missingColMatch[1];
+      if (['interview_workflow_mode', 'mode_updated_at', 'mode_updated_by'].includes(missingCol)) {
+        return {
+          data: null,
+          error: {
+            message: `Required workflow column "${missingCol}" is missing in database schema. Apply migration 20261204010000 before modifying recruitment mode.`,
+            code: 'SCHEMA_MISMATCH',
+          } as any,
+        };
+      }
       if (payload[missingCol] !== undefined) {
         payload.vacancy_allocations = {
           ...(payload.vacancy_allocations ?? {}),
@@ -1187,7 +1204,7 @@ export async function listAllApplications(filters?: { status?: ApplicationStatus
     .from('rms_applications' as never)
     .select(`
       *,
-      job_posting:rms_job_postings(id, title, slug),
+      job_posting:rms_job_postings(id, title, slug, interview_workflow_mode),
       candidate:rms_candidate_profiles(id, candidate_id, full_name, mobile, district)
     `)
     .order('created_at', { ascending: false });
@@ -1988,6 +2005,12 @@ export async function resolveCandidateApplication(jobId: string, candidateMobile
         status: data.status,
         candidate_id: data.candidate_id,
         submitted_at: data.submitted_at,
+        effective_workflow_mode: data.effective_workflow_mode ?? null,
+        screening_status: data.screening_status ?? null,
+        screening_remarks: data.screening_remarks ?? null,
+        more_info_request_note: data.more_info_request_note ?? null,
+        interview_invitation_status: data.interview_invitation_status ?? null,
+        interview_invitation_expires_at: data.interview_invitation_expires_at ?? null,
       } as RmsApplication,
       error: null,
     };
@@ -2045,6 +2068,38 @@ export async function bookApplicationToSlot(applicationId: string, slotId: strin
         code: 'INVALID_APPLICATION_ID',
       } as any,
     };
+  }
+
+  // Candidate pre-check: enforce per-job HR screening & invitation gate before slot booking RPC
+  if (candidateSession) {
+    try {
+      const { data: appGateRow } = await client
+        .from('rms_applications' as never)
+        .select(`
+          id, status, effective_workflow_mode, screening_status,
+          interview_invitation_status, interview_invitation_expires_at,
+          job_posting:rms_job_postings(id, interview_workflow_mode)
+        `)
+        .eq('id', targetAppId)
+        .maybeSingle();
+
+      if (appGateRow) {
+        const gate = isInterviewBookingUnlockedForApplication(appGateRow as any, (appGateRow as any).job_posting);
+        if (!gate.unlocked) {
+          return {
+            data: null,
+            error: {
+              message: gate.reason || 'Interview booking is currently locked pending HR screening and official invitation.',
+              code: gate.isExpired
+                ? 'INVITATION_EXPIRED'
+                : (gate.screeningStatus === 'shortlisted' ? 'INVITATION_REQUIRED' : 'SCREENING_REQUIRED'),
+            } as any,
+          };
+        }
+      }
+    } catch (gateErr) {
+      console.warn('[bookApplicationToSlot] Screening gate pre-check warning:', gateErr);
+    }
   }
 
   // Pre-validate that target slot is not expired in IST
@@ -4285,6 +4340,194 @@ export async function submitNoShowReattemptRequest(
   if (error) return { data: null, error: error.message };
   if (data && data.success === false) return { data: null, error: data.error || 'Failed to submit appeal' };
   return { data, error: null };
+}
+
+// ============================================================
+// HR-Controlled Per-Job Interview Workflow & Screening APIs
+// ============================================================
+
+export async function changeJobRecruitmentMode(
+  jobPostingId: string,
+  newMode: InterviewWorkflowMode,
+  applyScope: 'new_only' | 'new_and_eligible_unprocessed',
+  reason: string
+): Promise<{ data: { success: boolean; old_mode?: InterviewWorkflowMode; new_mode?: InterviewWorkflowMode; affected_applications?: number; error?: string } | null; error: string | null }> {
+  const { data, error } = await (supabase.rpc as any)('rms_change_job_recruitment_mode', {
+    p_job_posting_id: jobPostingId,
+    p_new_mode: newMode,
+    p_apply_scope: applyScope,
+    p_reason: reason.trim(),
+  });
+
+  if (error) return { data: null, error: error.message };
+  if (data && (data as any).success === false) {
+    return { data: data as any, error: (data as any).error || 'Failed to switch recruitment workflow mode.' };
+  }
+
+  try {
+    const { data: updatedJob } = await getJob(jobPostingId);
+    if (updatedJob) broadcastJobUpdate(updatedJob);
+  } catch {}
+
+  return { data: data as any, error: null };
+}
+
+export async function listJobRecruitmentModeAudit(jobPostingId: string) {
+  const { data, error } = await supabase
+    .from('rms_job_recruitment_mode_audit' as never)
+    .select('*')
+    .eq('job_posting_id', jobPostingId)
+    .order('changed_at', { ascending: false });
+
+  return { data: (data ?? []) as RmsJobRecruitmentModeAudit[], error };
+}
+
+export async function screenApplication(
+  applicationId: string,
+  action: 'shortlist' | 'reject' | 'request_more_info' | 'internal_remark',
+  remarks?: string
+): Promise<{ data: { success: boolean; screening_status?: string; status?: string; error?: string } | null; error: string | null }> {
+  const { data, error } = await (supabase.rpc as any)('rms_screen_application', {
+    p_application_id: applicationId,
+    p_action: action,
+    p_remarks: remarks?.trim() || null,
+  });
+
+  if (error) return { data: null, error: error.message };
+  if (data && (data as any).success === false) {
+    return { data: data as any, error: (data as any).error || 'Screening update failed.' };
+  }
+  return { data: data as any, error: null };
+}
+
+export async function submitMoreInfoResponse(
+  applicationId: string,
+  responseNote: string,
+  additionalData?: Record<string, unknown>
+): Promise<{ data: { success: boolean; screening_status?: string; error?: string } | null; error: string | null }> {
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+
+  const { data, error } = await (client.rpc as any)('rms_submit_more_info_response', {
+    p_application_id: applicationId,
+    p_response_note: responseNote.trim(),
+    p_additional_data: additionalData || null,
+  });
+
+  if (error) return { data: null, error: error.message };
+  if (data && (data as any).success === false) {
+    return { data: data as any, error: (data as any).error || 'Unable to submit clarification response.' };
+  }
+  return { data: data as any, error: null };
+}
+
+export async function sendInterviewInvitation(
+  applicationId: string,
+  notes?: string
+): Promise<{ data: { invitation_id?: string; expires_at?: string | null; status?: string } | null; error: string | null }> {
+  const { data: { session } } = await supabase.auth.getSession();
+  const accessToken = session?.access_token;
+
+  if (!accessToken) {
+    return { data: null, error: 'HR or Admin login session required to dispatch interview invitation.' };
+  }
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const bookingUrl = origin ? `${origin}/candidate/interviews` : undefined;
+
+  const res = await sendInterviewInvitationAction({
+    applicationId,
+    notes,
+    bookingUrl,
+    accessToken,
+  });
+
+  if (!res.success) {
+    return { data: null, error: res.error || 'Failed to deliver interview invitation via WhatsApp.' };
+  }
+
+  return {
+    data: {
+      invitation_id: res.invitation_id,
+      expires_at: res.expires_at ?? null,
+      status: res.invitation_status || 'sent',
+    },
+    error: null,
+  };
+}
+
+export async function listApplicationScreeningLogs(applicationId: string) {
+  const { data, error } = await supabase
+    .from('rms_application_screening_logs' as never)
+    .select('*')
+    .eq('application_id', applicationId)
+    .order('created_at', { ascending: false });
+
+  return { data: (data ?? []) as RmsApplicationScreeningLog[], error };
+}
+
+export async function listApplicationInterviewInvitations(applicationId: string) {
+  const { data, error } = await supabase
+    .from('rms_interview_invitations' as never)
+    .select('*')
+    .eq('application_id', applicationId)
+    .order('created_at', { ascending: false });
+
+  return { data: (data ?? []) as RmsInterviewInvitation[], error };
+}
+
+export async function listMyNotifications(limit = 50): Promise<{ data: Notification[]; error: string | null }> {
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const activeSession = candidateSession || (await supabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+
+  if (!activeSession?.user?.id) {
+    return { data: [], error: null };
+  }
+
+  const { data, error } = await client
+    .from('notifications' as never)
+    .select('*')
+    .eq('user_id', activeSession.user.id)
+    .order('created_at', { ascending: false })
+    .limit(limit);
+
+  if (error) {
+    return { data: [], error: error.message };
+  }
+  return { data: (data ?? []) as Notification[], error: null };
+}
+
+export async function markCandidateNotificationRead(notificationId: string): Promise<{ error: string | null }> {
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const activeSession = candidateSession || (await supabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+
+  if (!activeSession?.user?.id) return { error: null };
+
+  const { error } = await client
+    .from('notifications' as never)
+    .update({ is_read: true } as never)
+    .eq('id', notificationId)
+    .eq('user_id', activeSession.user.id);
+
+  return { error: error ? error.message : null };
+}
+
+export async function markAllCandidateNotificationsRead(): Promise<{ error: string | null }> {
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const activeSession = candidateSession || (await supabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+
+  if (!activeSession?.user?.id) return { error: null };
+
+  const { error } = await client
+    .from('notifications' as never)
+    .update({ is_read: true } as never)
+    .eq('user_id', activeSession.user.id)
+    .eq('is_read', false);
+
+  return { error: error ? error.message : null };
 }
 
 

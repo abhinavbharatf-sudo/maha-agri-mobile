@@ -4,6 +4,7 @@ import { motion } from 'framer-motion';
 import { CreditCard, CheckCircle2, AlertCircle, Clock, ExternalLink, IndianRupee, FileCheck, Loader2, ShieldCheck, Zap, Award } from 'lucide-react';
 import { useCandidateAuth } from '../lib/CandidateAuthContext';
 import { getMyApplications, getMyPayments, initiateApplicationPayment, getMyAllAppointmentLetters, getCandidatePaymentAuthHeaders } from '../lib/api';
+import { isInterviewBookingUnlockedForApplication } from '../lib/recruitmentLifecycle';
 import type { RmsPayment, RmsPaymentReceipt, RmsApplicationWithDetails, RmsAppointmentLetter } from '../lib/types';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:4000';
@@ -168,9 +169,16 @@ export default function CandidatePayments() {
             const verifyData = await verifyRes.json().catch(() => ({}));
 
             if (verifyRes.ok && verifyData.success) {
+              const appGate = isInterviewBookingUnlockedForApplication(app, app.job_posting, 'hr_screening');
+              const followUpNote =
+                paymentType === 'onboarding_fee'
+                  ? 'Your onboarding verification fee is confirmed. Training allocation can now proceed.'
+                  : appGate.unlocked
+                  ? 'Your application is confirmed and ready for interview slot scheduling.'
+                  : 'Your application is confirmed and will now undergo HR Application Screening before interview slot booking opens.';
               setActionMessage({
                 type: 'success',
-                text: `Payment successfully verified via Razorpay! Ref: ${response.razorpay_payment_id}. Your application is now confirmed and ready for interview scheduling.`,
+                text: `Payment successfully verified via Razorpay! Ref: ${response.razorpay_payment_id}. ${followUpNote}`,
               });
               await loadData(profile.id);
             } else {
@@ -394,7 +402,9 @@ export default function CandidatePayments() {
                     <p className="text-xs text-amber-800 bg-amber-100/70 p-2.5 rounded-lg border border-amber-200/60 mb-4">
                       {isOnboarding
                         ? 'Under MAHA-AGRI regulations, the onboarding verification fee must be completed following provisional call letter signature to unlock Stage 8 (Training & Induction).'
-                        : 'Your application has been registered with number ' + app.application_number + '. Complete online payment via Razorpay UPI, Net Banking, or Card to activate your candidature and unlock interview slot selection.'}
+                        : isInterviewBookingUnlockedForApplication(app, app.job_posting, 'hr_screening').mode === 'hr_screening'
+                        ? `Your application has been registered with number ${app.application_number}. Complete online payment via Razorpay UPI, Net Banking, or Card to move your application into HR Screening.`
+                        : `Your application has been registered with number ${app.application_number}. Complete online payment via Razorpay UPI, Net Banking, or Card to activate your candidature and unlock interview slot selection.`}
                     </p>
 
                     <div className="flex flex-wrap items-center gap-3">

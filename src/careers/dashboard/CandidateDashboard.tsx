@@ -18,6 +18,7 @@ import {
   getMyDocuments,
   getMyAllAppointmentLetters,
   getMyTraining,
+  submitMoreInfoResponse,
 } from '../lib/api';
 import type {
   RmsApplicationWithDetails,
@@ -75,6 +76,29 @@ export default function CandidateDashboard() {
   const [supportCategory, setSupportCategory] = useState('interview');
   const [supportSubject, setSupportSubject] = useState('');
   const [supportMessage, setSupportMessage] = useState('');
+
+  // HR Screening clarification / more-info response state
+  const [moreInfoText, setMoreInfoText] = useState('');
+  const [moreInfoSubmitting, setMoreInfoSubmitting] = useState(false);
+  const [moreInfoFeedback, setMoreInfoFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const handleSubmitMoreInfo = async (applicationId: string) => {
+    if (!moreInfoText.trim()) {
+      setMoreInfoFeedback({ type: 'error', text: 'Please enter your clarification response for HR.' });
+      return;
+    }
+    setMoreInfoSubmitting(true);
+    setMoreInfoFeedback(null);
+    const res = await submitMoreInfoResponse(applicationId, moreInfoText.trim());
+    setMoreInfoSubmitting(false);
+    if (res.error) {
+      setMoreInfoFeedback({ type: 'error', text: res.error });
+      return;
+    }
+    setMoreInfoText('');
+    setMoreInfoFeedback({ type: 'success', text: 'Clarification submitted successfully. HR will resume screening your profile.' });
+    await loadDashboardData();
+  };
 
   useEffect(() => {
     if (!profile) return;
@@ -397,7 +421,9 @@ export default function CandidateDashboard() {
       switch (stage.id) {
         case 'application_submitted': statusText = 'Form Incomplete !'; break;
         case 'application_payment': statusText = 'Payment Required !'; break;
-        case 'interview_process': statusText = 'Slot Required !'; break;
+        case 'interview_process':
+          statusText = stage.statusBadge === 'Info Requested' ? 'Info Requested !' : 'Slot Required !';
+          break;
         case 'document_verification': statusText = 'Upload Pending !'; break;
         case 'provisional_call_letter': statusText = 'Sign Pending !'; break;
         case 'onboarding_process': statusText = 'Fee Pending !'; break;
@@ -410,6 +436,8 @@ export default function CandidateDashboard() {
         case 'interview_process':
           if (activeBooking) {
             statusText = 'Scheduled';
+          } else if (stage.statusBadge && stage.statusBadge !== 'Slot Required') {
+            statusText = stage.statusBadge;
           } else {
             statusText = 'Slot Required !';
             statusTone = 'action';
@@ -1321,7 +1349,78 @@ export default function CandidateDashboard() {
       {/* ─────────────────────────────────────────────────────────────────────────────
           SECTION 04: APPLICATION PROGRESS (Full Width)
          ───────────────────────────────────────────────────────────────────────────── */}
-      <div className="w-full">
+      <div className="w-full space-y-4">
+        {activeApp && (activeApp.screening_status === 'more_info_requested' || activeApp.screening_status === 'info_submitted' || (activeApp.effective_workflow_mode === 'hr_screening' && activeApp.status !== 'draft')) && (
+          <div
+            id="more-info"
+            className={`rounded-2xl border p-4 sm:p-5 shadow-2xs space-y-3 scroll-mt-6 ${
+              activeApp.screening_status === 'more_info_requested'
+                ? 'bg-amber-50/90 border-amber-300'
+                : activeApp.screening_status === 'rejected'
+                ? 'bg-rose-50/80 border-rose-200'
+                : activeApp.interview_invitation_status === 'sent'
+                ? 'bg-emerald-50/80 border-emerald-200'
+                : 'bg-slate-50 border-slate-200'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-3 flex-wrap">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <Info className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <h3 className="text-xs sm:text-sm font-bold text-slate-900">
+                    HR Screening &amp; Interview Invitation Status
+                  </h3>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    {activeApp.screening_status === 'more_info_requested'
+                      ? (activeApp.more_info_request_note || 'HR has requested additional information before shortlisting your application for interview.')
+                      : activeApp.screening_status === 'info_submitted'
+                      ? 'Clarification submitted. HR is reviewing your response before issuing the interview invitation.'
+                      : activeApp.screening_status === 'rejected'
+                      ? (activeApp.screening_remarks || 'Following HR screening, this application was not shortlisted.')
+                      : activeApp.interview_invitation_status === 'sent'
+                      ? `Official WhatsApp Interview Invitation active${activeApp.interview_invitation_expires_at ? ` until ${new Date(activeApp.interview_invitation_expires_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ''}.`
+                      : activeApp.interview_invitation_status === 'expired'
+                      ? 'Your 5-day interview invitation window has expired. Contact HR for re-invitation.'
+                      : activeApp.screening_status === 'shortlisted'
+                      ? 'Your application is shortlisted by HR. Official WhatsApp interview invitation delivery is in progress.'
+                      : 'Your application is under HR Application Screening. Interview booking unlocks after shortlisting and official WhatsApp invitation delivery.'}
+                  </p>
+                </div>
+              </div>
+              <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-white border border-slate-200 text-slate-700 shrink-0">
+                {(activeApp.screening_status || 'pending_review').replace(/_/g, ' ')}
+              </span>
+            </div>
+
+            {activeApp.screening_status === 'more_info_requested' && (
+              <div className="space-y-2 pt-2 border-t border-amber-200/80">
+                {moreInfoFeedback && (
+                  <p className={`text-xs font-semibold ${moreInfoFeedback.type === 'success' ? 'text-emerald-700' : 'text-rose-700'}`}>
+                    {moreInfoFeedback.text}
+                  </p>
+                )}
+                <textarea
+                  rows={2}
+                  value={moreInfoText}
+                  onChange={e => setMoreInfoText(e.target.value)}
+                  placeholder="Enter clarification or supporting details requested by HR..."
+                  className="w-full text-xs border border-amber-300 rounded-xl px-3 py-2 bg-white text-slate-900 focus:outline-none focus:border-amber-500"
+                />
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={moreInfoSubmitting}
+                    onClick={() => handleSubmitMoreInfo(activeApp.id)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{moreInfoSubmitting ? 'Submitting...' : 'Submit Response to HR'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
         {activeApp?.status === 'draft' ? (
             /* Dedicated Draft Application Notice */
             <div id="application-progress" className="bg-white rounded-2xl border-2 border-amber-300 p-5 sm:p-6 shadow-2xs space-y-4 scroll-mt-6">

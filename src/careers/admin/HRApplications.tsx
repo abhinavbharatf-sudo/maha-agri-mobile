@@ -27,7 +27,7 @@ export default function HRApplications() {
   const { roleKey, permissions } = useAuth();
   const isSuperAdmin =
     roleKey === 'super_admin' ||
-    roleKey === 'SUPER_ADMIN' ||
+    String(roleKey ?? '') === 'SUPER_ADMIN' ||
     roleKey === 'ROOT_SUPER_ADMIN' ||
     permissions.has('super_admin') ||
     permissions.has('all');
@@ -43,6 +43,17 @@ export default function HRApplications() {
   const [apps, setApps] = useState<RmsApplicationWithDetails[]>([]);
   const [jobs, setJobs] = useState<Pick<RmsJobPosting, 'id' | 'title'>[]>([]);
   const [loading, setLoading] = useState(true);
+
+  type ScreeningQueueFilter =
+    | 'all'
+    | 'pending_review'
+    | 'more_info_requested'
+    | 'info_submitted'
+    | 'shortlisted_invite_pending'
+    | 'invited_active'
+    | 'invite_expired'
+    | 'screening_rejected';
+  const [screeningQueue, setScreeningQueue] = useState<ScreeningQueueFilter>('all');
 
   // Tab counts
   const [tabCounts, setTabCounts] = useState<{ active: number; archived: number; trash: number }>({
@@ -138,9 +149,37 @@ export default function HRApplications() {
     setDistrictFilter('');
     setTalukaFilter('');
     setJobFilter('');
+    setScreeningQueue('all');
   };
 
-  const hasActiveFilters = search || statusFilter || districtFilter || talukaFilter || jobFilter;
+  const hasActiveFilters = search || statusFilter || districtFilter || talukaFilter || jobFilter || screeningQueue !== 'all';
+
+  const matchesScreeningQueue = (app: RmsApplicationWithDetails, queue: ScreeningQueueFilter): boolean => {
+    if (queue === 'all') return true;
+    const scr = app.screening_status || (app.effective_workflow_mode === 'direct_interview' ? 'not_required' : 'pending_review');
+    const inv = app.interview_invitation_status || 'not_sent';
+    const isExpired = inv === 'expired' || (inv === 'sent' && Boolean(app.interview_invitation_expires_at && Date.parse(app.interview_invitation_expires_at) <= Date.now()));
+    switch (queue) {
+      case 'pending_review':
+        return app.effective_workflow_mode === 'hr_screening' && scr === 'pending_review';
+      case 'more_info_requested':
+        return scr === 'more_info_requested';
+      case 'info_submitted':
+        return scr === 'info_submitted';
+      case 'shortlisted_invite_pending':
+        return scr === 'shortlisted' && (inv === 'not_sent' || inv === 'queued' || inv === 'revoked');
+      case 'invited_active':
+        return (inv === 'sent' && !isExpired) || inv === 'accepted_booked';
+      case 'invite_expired':
+        return isExpired;
+      case 'screening_rejected':
+        return scr === 'rejected';
+      default:
+        return true;
+    }
+  };
+
+  const filteredApps = apps.filter(app => matchesScreeningQueue(app, screeningQueue));
 
   // Execute confirmed action
   const handleExecuteAction = async () => {
@@ -186,13 +225,16 @@ export default function HRApplications() {
   };
 
   const handleExportCSV = () => {
-    if (!apps || apps.length === 0) return;
+    if (!filteredApps || filteredApps.length === 0) return;
 
     const headers = [
       'Application Number',
       'Candidate Name',
       'Mobile',
       'Job Title',
+      'Workflow Mode',
+      'Screening Status',
+      'Invitation Status',
       'Status',
       'Submitted Date',
       'Preferred District',
@@ -202,7 +244,7 @@ export default function HRApplications() {
       'Total Experience'
     ];
 
-    const rows = apps.map(app => {
+    const rows = filteredApps.map(app => {
       const cand = Array.isArray(app.candidate) ? app.candidate[0] : app.candidate;
       const appData = (app as any).application_data || {};
       const jobSpec = appData.job_specific || appData.submission_snapshot?.job_specific || {};
@@ -238,6 +280,9 @@ export default function HRApplications() {
         `"${(cand?.full_name || '').replace(/"/g, '""')}"`,
         `"${cand?.mobile || ''}"`,
         `"${(app.job_posting?.title || '').replace(/"/g, '""')}"`,
+        `"${app.effective_workflow_mode === 'direct_interview' ? 'Direct Interview' : 'HR Screening'}"`,
+        `"${app.screening_status || 'not_required'}"`,
+        `"${app.interview_invitation_status || 'not_sent'}"`,
         `"${APPLICATION_STATUS_CONFIG[app.status]?.label || app.status}"`,
         `"${app.submitted_at ? new Date(app.submitted_at).toLocaleDateString('en-IN') : ''}"`,
         `"${app.preferred_district || ''}"`,
@@ -369,16 +414,16 @@ export default function HRApplications() {
         </button>
 
         <div className="flex items-center gap-2 px-3 py-2 bg-primary-50 border border-primary-200 rounded-xl">
-          <span className="text-sm font-bold text-primary-700">{loading ? '—' : apps.length}</span>
+          <span className="text-sm font-bold text-primary-700">{loading ? '—' : filteredApps.length}</span>
           <span className="text-sm text-primary-500">
-            {viewTab === 'active' ? 'active' : viewTab} {apps.length === 1 ? 'application' : 'applications'}
+            {viewTab === 'active' ? 'active' : viewTab} {filteredApps.length === 1 ? 'application' : 'applications'}
           </span>
         </div>
 
         <button
           type="button"
           onClick={handleExportCSV}
-          disabled={loading || apps.length === 0}
+          disabled={loading || filteredApps.length === 0}
           className="flex items-center gap-2 px-3.5 py-2 bg-white border border-primary-200 text-primary-700 hover:border-primary-400 hover:text-primary-900 rounded-xl text-sm font-semibold transition-all disabled:opacity-50 disabled:cursor-not-allowed shadow-2xs"
           title="Export applications to CSV with candidate qualifications and experience"
         >
@@ -386,6 +431,42 @@ export default function HRApplications() {
           <span>Export (CSV)</span>
         </button>
       </div>
+
+      {/* 8-Pill HR Screening & Invitation Queue Filter Bar */}
+      {viewTab === 'active' && (
+        <div className="flex flex-wrap gap-1.5 bg-white border border-primary-100 rounded-xl p-2 shadow-2xs">
+          {([
+            { id: 'all', label: 'All Applications' },
+            { id: 'pending_review', label: 'Pending Screening' },
+            { id: 'more_info_requested', label: 'Info Requested' },
+            { id: 'info_submitted', label: 'Info Submitted' },
+            { id: 'shortlisted_invite_pending', label: 'Shortlisted (Invite Pending)' },
+            { id: 'invited_active', label: 'Invited (Active)' },
+            { id: 'invite_expired', label: 'Invite Expired' },
+            { id: 'screening_rejected', label: 'Screening Rejected' },
+          ] as { id: ScreeningQueueFilter; label: string }[]).map(pill => {
+            const count = apps.filter(a => matchesScreeningQueue(a, pill.id)).length;
+            const active = screeningQueue === pill.id;
+            return (
+              <button
+                key={pill.id}
+                type="button"
+                onClick={() => setScreeningQueue(pill.id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  active
+                    ? 'bg-primary-900 text-white shadow-xs'
+                    : 'bg-primary-50/70 text-primary-700 hover:bg-primary-100'
+                }`}
+              >
+                <span>{pill.label}</span>
+                <span className={`px-1.5 py-0.5 rounded-full text-[10px] ${active ? 'bg-white/20 text-white' : 'bg-white text-primary-600'}`}>
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Expanded filter row */}
       <AnimatePresence>
@@ -467,7 +548,7 @@ export default function HRApplications() {
             <div key={i} className="animate-pulse bg-white rounded-xl h-20 border border-primary-100" />
           ))}
         </div>
-      ) : apps.length === 0 ? (
+      ) : filteredApps.length === 0 ? (
         <div className="bg-white rounded-2xl border border-primary-100 p-16 text-center">
           <FileText className="w-12 h-12 text-primary-200 mx-auto mb-3" />
           <p className="font-semibold text-primary-600 text-base mb-1">
@@ -483,7 +564,7 @@ export default function HRApplications() {
         </div>
       ) : (
         <div className="space-y-2">
-          {apps.map((app, idx) => {
+          {filteredApps.map((app, idx) => {
             const rawCandidate = app.candidate as any;
             const candidate = (Array.isArray(rawCandidate) ? rawCandidate[0] : rawCandidate) as {
               full_name?: string;
@@ -515,10 +596,26 @@ export default function HRApplications() {
                       {(() => {
                         const isWaitlisted = app.status === 'wait_list' ||
                           app.final_selection_status === 'wait_list' ||
-                          (app.status === 'under_review' && Boolean(app.final_selection_remarks) && app.final_selection_remarks.includes('[Waitlisted]'));
+                          (app.status === 'under_review' && typeof app.final_selection_remarks === 'string' && app.final_selection_remarks.includes('[Waitlisted]'));
                         const displayStatus = isWaitlisted ? 'wait_list' : app.status;
                         return <ApplicationStatusBadge status={displayStatus} size="sm" />;
                       })()}
+
+                      <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                        app.effective_workflow_mode === 'direct_interview'
+                          ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                          : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      }`}>
+                        {app.effective_workflow_mode === 'direct_interview' ? 'Direct Interview' : 'HR Screening'}
+                      </span>
+
+                      {app.effective_workflow_mode === 'hr_screening' && app.screening_status && app.screening_status !== 'not_required' && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+                          {app.screening_status.replace(/_/g, ' ')}
+                          {app.interview_invitation_status === 'sent' ? ' · Invited' : ''}
+                          {app.interview_invitation_status === 'expired' ? ' · Expired' : ''}
+                        </span>
+                      )}
 
                       {viewTab === 'archived' && (
                         <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">

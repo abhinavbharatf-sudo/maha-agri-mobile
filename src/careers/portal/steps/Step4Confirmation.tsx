@@ -30,9 +30,10 @@ import {
   ShieldCheck,
   Info
 } from 'lucide-react';
-import type { RmsJobPosting, RmsInterviewSlot, RmsInterviewBooking } from '../../lib/types';
+import type { RmsJobPosting, RmsInterviewSlot, RmsInterviewBooking, RmsApplication } from '../../lib/types';
 import { useCandidateAuth } from '../../lib/CandidateAuthContext';
 import { getMyInterviewBooking, listAvailableSlots, bookApplicationToSlot, getMyPayments, resolveCandidateApplication, getCandidatePaymentAuthHeaders } from '../../lib/api';
+import { isInterviewBookingUnlockedForApplication } from '../../lib/recruitmentLifecycle';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:4000';
 
@@ -132,6 +133,22 @@ export default function Step4Confirmation({
 
   const [paymentProcessing, setPaymentProcessing] = useState<boolean>(false);
   const [paymentError, setPaymentError] = useState<string | null>(null);
+  const [resolvedAppRecord, setResolvedAppRecord] = useState<Partial<RmsApplication> | null>(null);
+
+  const bookingGate = useMemo(
+    () =>
+      isInterviewBookingUnlockedForApplication(
+        resolvedAppRecord || {
+          status: currentStatus as any,
+          effective_workflow_mode: job?.interview_workflow_mode || 'hr_screening',
+          screening_status: job?.interview_workflow_mode === 'direct_interview' ? 'not_required' : 'pending_review',
+          interview_invitation_status: 'not_sent',
+        },
+        job,
+        'hr_screening'
+      ),
+    [resolvedAppRecord, currentStatus, job]
+  );
 
   // Interview Booking States
   const [interviewBooking, setInterviewBooking] = useState<(RmsInterviewBooking & { slot?: RmsInterviewSlot }) | null>(null);
@@ -165,13 +182,16 @@ export default function Step4Confirmation({
       ''
     ).replace(/\D/g, '').slice(-10);
 
-    // If activeAppId is missing or non-UUID, resolve authoritatively from the PostgreSQL database
-    if (!isValidUuid(currentAppId) && job?.id && cleanMobile) {
+    // Always hydrate authoritative workflow/screening/invitation fields from PostgreSQL when job + mobile are available
+    if (job?.id && cleanMobile) {
       try {
         const resolved = await resolveCandidateApplication(job.id, cleanMobile);
-        if (resolved.data?.id && isValidUuid(resolved.data.id)) {
-          currentAppId = resolved.data.id;
-          setActiveAppId(resolved.data.id);
+        if (resolved.data) {
+          setResolvedAppRecord(resolved.data);
+          if (!isValidUuid(currentAppId) && isValidUuid(resolved.data.id)) {
+            currentAppId = resolved.data.id;
+            setActiveAppId(resolved.data.id);
+          }
           if (resolved.data.application_number) {
             setActiveAppNumber(resolved.data.application_number);
           }
@@ -202,9 +222,10 @@ export default function Step4Confirmation({
         const payRes = await getMyPayments(profile.id);
         const payments = payRes.data || [];
         const appPayment = payments.find(p => p.application_id === currentAppId || (p.application as any)?.id === currentAppId);
-        if (appPayment && appPayment.status === 'success') {
+        if (appPayment && (appPayment.status === 'success' || appPayment.status === 'waived')) {
           setIsPaymentVerified(true);
           setCurrentStatus('payment_successful');
+          setResolvedAppRecord(prev => (prev ? { ...prev, status: 'payment_successful' } : prev));
         }
       } catch {
         // Graceful fallback
@@ -343,6 +364,13 @@ export default function Step4Confirmation({
 
   // ── Online Interview Slot Booking Flow ──────────────────────────────────────
   const handleOpenSlotPicker = async () => {
+    if (!bookingGate.unlocked || (!isFreeJob && !isPaymentVerified)) {
+      setSlotBookingError(
+        bookingGate.reason ||
+          'Interview slot booking is currently locked until HR screening and official invitation delivery complete.'
+      );
+      return;
+    }
     setShowSlotPicker(true);
     setSlotsLoading(true);
     setSlotBookingError(null);
@@ -546,6 +574,14 @@ export default function Step4Confirmation({
         : (pendingConfirmationSlot?.id || selectedSlotId);
 
     if (!slotIdToBook || slotBookingProcessing) return;
+
+    if (!bookingGate.unlocked || (!isFreeJob && !isPaymentVerified)) {
+      setSlotBookingError(
+        bookingGate.reason ||
+          'Interview slot booking is locked until HR screening and official WhatsApp invitation delivery complete.'
+      );
+      return;
+    }
 
     let targetAppId = activeAppId;
     const cleanMobile = (
@@ -912,22 +948,55 @@ export default function Step4Confirmation({
               </div>
             )}
 
-            <div>
-              <h3 className="text-sm font-bold text-[#102a43] mb-1">Book Online Interview Slot</h3>
-              <p className="text-xs text-[#486581] leading-relaxed">
-                Choose an available slot for your personal selection interview. Slots are confirmed instantly.
-              </p>
-            </div>
+            {bookingGate.mode === 'hr_screening' && !bookingGate.unlocked ? (
+              <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl space-y-2.5">
+                <div className="flex items-start gap-2.5">
+                  <Info className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <h3 className="text-sm font-bold text-amber-950">HR Screening &amp; Interview Invitation Stage</h3>
+                    <p className="text-xs text-amber-900 leading-relaxed">
+                      {bookingGate.reason ||
+                        'Your application has been submitted for HR Application Screening. Once shortlisted, you will receive an official WhatsApp Interview Invitation (valid for 5 days) unlocking Interview Slot Booking.'}
+                    </p>
+                  </div>
+                </div>
+                {bookingGate.screeningStatus === 'more_info_requested' && (
+                  <button
+                    type="button"
+                    onClick={() => navigate('/candidate/dashboard#more-info')}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <span>Respond to HR Request</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            ) : (
+              <>
+                <div>
+                  <h3 className="text-sm font-bold text-[#102a43] mb-1">Book Online Interview Slot</h3>
+                  <p className="text-xs text-[#486581] leading-relaxed">
+                    Choose an available slot for your personal selection interview. Slots are confirmed instantly.
+                  </p>
+                </div>
 
-            <button
-              type="button"
-              onClick={handleOpenSlotPicker}
-              className="w-full inline-flex items-center justify-center gap-2 px-6 py-3 bg-[#16a34a] hover:bg-[#15803d] text-white text-sm font-bold rounded-xl shadow-xs transition-all active:scale-98 cursor-pointer"
-            >
-              <Calendar className="w-4 h-4" />
-              <span>Book Online Interview Slot</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
+                {slotBookingError && (
+                  <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700">
+                    {slotBookingError}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleOpenSlotPicker}
+                  className="w-full inline-flex items-center justify-center gap-2 px-6 py-3 bg-[#16a34a] hover:bg-[#15803d] text-white text-sm font-bold rounded-xl shadow-xs transition-all active:scale-98 cursor-pointer"
+                >
+                  <Calendar className="w-4 h-4" />
+                  <span>Book Online Interview Slot</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>

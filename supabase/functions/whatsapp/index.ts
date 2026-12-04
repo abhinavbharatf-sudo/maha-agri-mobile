@@ -750,6 +750,230 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+    // ==========================================
+    // ACTION: sendInterviewInvitation
+    // Authenticated HR/Admin JWT -> caller RPC rms_send_interview_invitation
+    // -> WhatAPI dispatch -> service_role RPC rms_confirm_interview_invitation_delivery
+    // ==========================================
+    if (payload.action === "sendInterviewInvitation") {
+      if (!supabaseUrl || !supabaseKey) {
+        return new Response(JSON.stringify({
+          success: false,
+          code: "SERVER_MISCONFIGURED",
+          error: "WhatsApp service credentials are not configured.",
+        }), {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const authHeader = req.headers.get("Authorization") || "";
+      const tokenMatch = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+      const token = tokenMatch?.[1]?.trim() || "";
+
+      if (!token) {
+        return new Response(JSON.stringify({
+          success: false,
+          code: "UNAUTHORIZED",
+          error: "Bearer authentication token required.",
+        }), {
+          status: 401,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const serviceClient = createClient(supabaseUrl, supabaseKey, {
+        auth: { autoRefreshToken: false, persistSession: false },
+      });
+
+      const { data: { user }, error: authError } = await serviceClient.auth.getUser(token);
+      if (authError || !user) {
+        return new Response(JSON.stringify({
+          success: false,
+          code: "UNAUTHORIZED",
+          error: "Invalid or expired session token.",
+        }), {
+          status: 401,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const rawApplicationId = typeof payload.application_id === "string"
+        ? payload.application_id.trim()
+        : (typeof payload.applicationId === "string" ? payload.applicationId.trim() : "");
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawApplicationId)) {
+        return new Response(JSON.stringify({
+          success: false,
+          code: "INVALID_APPLICATION_ID",
+          error: "Valid application_id UUID is required.",
+        }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const p_notes = typeof payload.notes === "string"
+        ? payload.notes.trim() || null
+        : (typeof payload.remarks === "string" ? payload.remarks.trim() || null : null);
+
+      // Invoke rms_send_interview_invitation under the caller's JWT so is_hr_or_admin() & auth.uid() execute strictly as caller
+      const anonKey = Deno.env.get("SUPABASE_ANON_KEY") || supabaseKey;
+      const callerClient = createClient(supabaseUrl, anonKey, {
+        auth: { autoRefreshToken: false, persistSession: false },
+        global: {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        },
+      });
+
+      const { data: rpcResult, error: rpcError } = await callerClient.rpc("rms_send_interview_invitation", {
+        p_application_id: rawApplicationId,
+        p_notes,
+      });
+
+      if (rpcError) {
+        console.error("[sendInterviewInvitation] RPC Error:", JSON.stringify(rpcError));
+        const status = rpcError.code === "42501" ? 403 : 400;
+        return new Response(JSON.stringify({
+          success: false,
+          code: rpcError.code || "INVITATION_RPC_FAILED",
+          error: rpcError.message || "Failed to queue interview invitation.",
+        }), {
+          status,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      if (!rpcResult || rpcResult.success === false) {
+        return new Response(JSON.stringify({
+          success: false,
+          code: rpcResult?.code || "INVITATION_REJECTED",
+          error: rpcResult?.error || "Unable to issue interview invitation.",
+        }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const formattedPhone = normalizeMobile(String(rpcResult.candidate_mobile || ""));
+      if (!formattedPhone || formattedPhone.length < 12) {
+        await serviceClient.rpc("rms_confirm_interview_invitation_delivery", {
+          p_invitation_id: rpcResult.invitation_id,
+          p_whatsapp_message_id: null,
+          p_delivered: false,
+          p_error: "Candidate mobile number is invalid or missing.",
+        });
+        return new Response(JSON.stringify({
+          success: false,
+          code: "INVALID_MOBILE",
+          error: "Candidate mobile number is missing or invalid.",
+        }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const bookingUrl = typeof payload.booking_url === "string" && payload.booking_url.trim()
+        ? payload.booking_url.trim()
+        : `${Deno.env.get("CAREERS_PORTAL_URL") || "https://careers.mahaagri.in"}/candidate/interviews`;
+
+      const { data: appMeta } = await serviceClient
+        .from("rms_applications")
+        .select("application_number")
+        .eq("id", rawApplicationId)
+        .maybeSingle();
+
+      const applicationNumber = String(appMeta?.application_number || "");
+      const defaultExpiryLabel = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toLocaleString("en-IN", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: true,
+        timeZone: "Asia/Kolkata",
+      }) + " IST";
+
+      const webhookPayload = {
+        phone: formattedPhone,
+        number: formattedPhone,
+        template: "interview_invitation",
+        message: "interview_invitation",
+        type: "template",
+        data: {
+          candidate_name: rpcResult.candidate_name || "Candidate",
+          job_title: rpcResult.job_title || "Position",
+          application_number: applicationNumber,
+          expires_at: defaultExpiryLabel,
+          booking_url: bookingUrl,
+        },
+        var1: rpcResult.candidate_name || "Candidate",
+        var2: rpcResult.job_title || "Position",
+        var3: applicationNumber,
+        var4: defaultExpiryLabel,
+        var5: bookingUrl,
+        action: "sendInterviewInvitation",
+      };
+
+      try {
+        await callWhatApiWebhook(webhookPayload);
+      } catch (webhookErr) {
+        const errMsg = webhookErr instanceof Error ? webhookErr.message : String(webhookErr);
+        console.error("[sendInterviewInvitation] WhatsApp delivery failed:", errMsg);
+        await serviceClient.rpc("rms_confirm_interview_invitation_delivery", {
+          p_invitation_id: rpcResult.invitation_id,
+          p_whatsapp_message_id: null,
+          p_delivered: false,
+          p_error: errMsg,
+        });
+        return new Response(JSON.stringify({
+          success: false,
+          code: "WHATSAPP_DELIVERY_FAILED",
+          invitation_id: rpcResult.invitation_id,
+          error: "Failed to deliver WhatsApp Interview Invitation. Please retry.",
+        }), {
+          status: 502,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const { data: confirmResult, error: confirmError } = await serviceClient.rpc(
+        "rms_confirm_interview_invitation_delivery",
+        {
+          p_invitation_id: rpcResult.invitation_id,
+          p_whatsapp_message_id: null,
+          p_delivered: true,
+          p_error: null,
+        }
+      );
+
+      if (confirmError) {
+        console.error("[sendInterviewInvitation] Confirmation RPC error:", JSON.stringify(confirmError));
+        return new Response(JSON.stringify({
+          success: false,
+          code: "CONFIRMATION_FAILED",
+          invitation_id: rpcResult.invitation_id,
+          error: "WhatsApp message sent, but invitation status update failed.",
+        }), {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      return new Response(JSON.stringify({
+        success: true,
+        invitation_id: rpcResult.invitation_id,
+        invite_token: rpcResult.invite_token,
+        expires_at: confirmResult?.expires_at || null,
+        invitation_status: "sent",
+        screening_status: "shortlisted",
+      }), {
+        status: 200,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
     // Unrecognized payload
     return new Response(JSON.stringify({ error: "Unrecognized payload format" }), {
       status: 400,

@@ -14,9 +14,14 @@ import {
   getCandidateDocumentSignedUrl,
   fetchCandidateCRMTimeline, archiveApplication, restoreApplication,
   trashApplication, restoreTrashApplication, permanentlyDeleteApplication,
-  permanentlyDeleteCandidate
+  permanentlyDeleteCandidate,
+  screenApplication, sendInterviewInvitation,
+  listApplicationScreeningLogs, listApplicationInterviewInvitations,
 } from '../lib/api';
-import type { ApplicationStatus, RmsCandidateDocument } from '../lib/types';
+import type {
+  ApplicationStatus, RmsCandidateDocument,
+  RmsApplicationScreeningLog, RmsInterviewInvitation,
+} from '../lib/types';
 import ApplicationStatusBadge from '../components/ApplicationStatusBadge';
 import { APPLICATION_STATUS_CONFIG } from '../lib/constants';
 import { useAuth } from '../../lib/auth/AuthContext';
@@ -69,7 +74,7 @@ export default function HRCandidateProfile({ applicationId, onClose, onStatusCha
   const { roleKey, permissions } = useAuth();
   const isSuperAdmin =
     roleKey === 'super_admin' ||
-    roleKey === 'SUPER_ADMIN' ||
+    String(roleKey ?? '') === 'SUPER_ADMIN' ||
     roleKey === 'ROOT_SUPER_ADMIN' ||
     permissions.has('super_admin') ||
     permissions.has('all');
@@ -123,21 +128,71 @@ export default function HRCandidateProfile({ applicationId, onClose, onStatusCha
   const [showEvalModal, setShowEvalModal] = useState(false);
   const [showSelectionModal, setShowSelectionModal] = useState(false);
 
+  // HR Screening & Interview Invitation Workbench state
+  const [screeningLogs, setScreeningLogs] = useState<RmsApplicationScreeningLog[]>([]);
+  const [invitations, setInvitations] = useState<RmsInterviewInvitation[]>([]);
+  const [screeningRemarks, setScreeningRemarks] = useState('');
+  const [screeningBusy, setScreeningBusy] = useState<string | null>(null);
+  const [screeningFeedback, setScreeningFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
   const load = useCallback(() => {
     setLoading(true);
     getApplicationForHR(applicationId).then(async (d) => {
       setData(d);
       if (d?.application?.candidate_id) {
         try {
-          const res = await fetchCandidateCRMTimeline(d.application.candidate_id);
-          setCrmTimeline(res.data ?? []);
+          const [crmRes, logsRes, invRes] = await Promise.all([
+            fetchCandidateCRMTimeline(d.application.candidate_id),
+            listApplicationScreeningLogs(applicationId),
+            listApplicationInterviewInvitations(applicationId),
+          ]);
+          setCrmTimeline(crmRes.data ?? []);
+          setScreeningLogs(logsRes.data ?? []);
+          setInvitations(invRes.data ?? []);
         } catch (e) {
-          console.error('Failed to load CRM timeline:', e);
+          console.error('Failed to load CRM / screening timeline:', e);
         }
       }
       setLoading(false);
     });
   }, [applicationId]);
+
+  const handleScreeningAction = async (action: 'shortlist' | 'reject' | 'request_more_info' | 'internal_remark') => {
+    if ((action === 'reject' || action === 'request_more_info' || action === 'internal_remark') && !screeningRemarks.trim()) {
+      setScreeningFeedback({ type: 'error', text: 'Please enter clear remarks/instructions before submitting this action.' });
+      return;
+    }
+    setScreeningBusy(action);
+    setScreeningFeedback(null);
+    const res = await screenApplication(applicationId, action, screeningRemarks.trim() || undefined);
+    setScreeningBusy(null);
+    if (res.error) {
+      setScreeningFeedback({ type: 'error', text: res.error });
+      return;
+    }
+    setScreeningRemarks('');
+    setScreeningFeedback({ type: 'success', text: `Screening action (${action.replace(/_/g, ' ')}) recorded.` });
+    onStatusChanged?.();
+    load();
+  };
+
+  const handleDispatchInvitation = async () => {
+    setScreeningBusy('send_invite');
+    setScreeningFeedback(null);
+    const res = await sendInterviewInvitation(applicationId, screeningRemarks.trim() || undefined);
+    setScreeningBusy(null);
+    if (res.error) {
+      setScreeningFeedback({ type: 'error', text: res.error });
+      return;
+    }
+    setScreeningRemarks('');
+    setScreeningFeedback({
+      type: 'success',
+      text: 'Official WhatsApp Interview Invitation delivered (valid for 5 days).',
+    });
+    onStatusChanged?.();
+    load();
+  };
 
   useEffect(() => { load(); }, [load]);
 
@@ -169,8 +224,8 @@ export default function HRCandidateProfile({ applicationId, onClose, onStatusCha
           return;
         }
       } else if (confirmAction === 'purge_candidate') {
-        const candId = (data?.candidate as any)?.id || data?.application?.candidate_id;
-        const candMobile = (data?.candidate as any)?.mobile || null;
+        const candId = data?.application?.candidate?.id || data?.application?.candidate_id || '';
+        const candMobile = data?.application?.candidate?.mobile || null;
         const res = await permanentlyDeleteCandidate(candId, candMobile, purgeConfirmationInput);
         err = res.error;
         if (!err) {
@@ -298,15 +353,15 @@ export default function HRCandidateProfile({ applicationId, onClose, onStatusCha
                   {app && (() => {
                     const isWaitlisted = app.status === 'wait_list' ||
                       app.final_selection_status === 'wait_list' ||
-                      (app.status === 'under_review' && Boolean(app.final_selection_remarks) && app.final_selection_remarks.includes('[Waitlisted]'));
+                      (app.status === 'under_review' && typeof app.final_selection_remarks === 'string' && app.final_selection_remarks.includes('[Waitlisted]'));
                     const displayStatus = isWaitlisted ? 'wait_list' : app.status;
                     return <ApplicationStatusBadge status={displayStatus} size="sm" />;
                   })()}
                 </div>
                 <div className="flex items-center gap-3 mt-1 flex-wrap text-xs text-primary-500">
                   <span className="font-mono">{app?.application_number}</span>
-                  {candidate?.mobile && <span className="flex items-center gap-1"><Phone className="w-3 h-3" />{String(candidate.mobile)}</span>}
-                  {candidate?.district && <span className="flex items-center gap-1"><MapPin className="w-3 h-3" />{String(candidate.district)}</span>}
+                  {Boolean(candidate?.mobile) && <span className="flex items-center gap-1"><Phone className="w-3 h-3" />{String(candidate?.mobile)}</span>}
+                  {Boolean(candidate?.district) && <span className="flex items-center gap-1"><MapPin className="w-3 h-3" />{String(candidate?.district)}</span>}
                   {job && <span className="flex items-center gap-1"><Briefcase className="w-3 h-3" />{job.title}</span>}
                 </div>
               </>
@@ -521,7 +576,7 @@ export default function HRCandidateProfile({ applicationId, onClose, onStatusCha
                       <Field label="City" value={String(candidate.city ?? '—')} />
                       <Field label="Pincode" value={String(candidate.pincode ?? '—')} />
                     </Grid2>
-                    {candidate.address_line1 && (
+                    {Boolean(candidate.address_line1) && (
                       <p className="mt-2 text-sm text-primary-700">{String(candidate.address_line1)}{candidate.address_line2 ? `, ${String(candidate.address_line2)}` : ''}</p>
                     )}
                   </Section>
@@ -532,8 +587,182 @@ export default function HRCandidateProfile({ applicationId, onClose, onStatusCha
                       <Field label="Preferred District" value={app?.preferred_district ?? '—'} />
                       <Field label="Submitted" value={app?.submitted_at ? new Date(app.submitted_at).toLocaleDateString('en-IN') : '—'} />
                       <Field label="Current Status" value={APPLICATION_STATUS_CONFIG[app!.status]?.label ?? app!.status} />
+                      <Field
+                        label="Workflow Mode"
+                        value={app?.effective_workflow_mode === 'direct_interview' ? 'Direct Interview (Mode A)' : 'HR Screening (Mode B)'}
+                      />
+                      <Field
+                        label="Screening Status"
+                        value={(app?.screening_status || 'not_required').replace(/_/g, ' ')}
+                      />
                     </Grid2>
                   </Section>
+
+                  {/* HR Screening & WhatsApp Interview Invitation Workbench */}
+                  {app && (
+                    <Section title="HR Screening & WhatsApp Interview Invitation">
+                      <div className="space-y-3 text-xs">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 bg-primary-50/60 border border-primary-100 rounded-xl p-3">
+                          <div>
+                            <span className="text-[10px] font-bold uppercase text-primary-400 block">Screening Decision</span>
+                            <span className="font-bold text-primary-900 capitalize">
+                              {(app.screening_status || 'not_required').replace(/_/g, ' ')}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-[10px] font-bold uppercase text-primary-400 block">Invitation Status</span>
+                            <span className="font-bold text-primary-900 capitalize">
+                              {(app.interview_invitation_status || 'not_sent').replace(/_/g, ' ')}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-[10px] font-bold uppercase text-primary-400 block">5-Day Booking Deadline</span>
+                            <span className="font-bold text-primary-900">
+                              {app.interview_invitation_expires_at
+                                ? new Date(app.interview_invitation_expires_at).toLocaleString('en-IN', {
+                                    day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
+                                  })
+                                : 'Not issued'}
+                            </span>
+                          </div>
+                        </div>
+
+                        {app.more_info_request_note && (
+                          <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-amber-900">
+                            <span className="font-bold block">HR Clarification Request:</span>
+                            <span>{app.more_info_request_note}</span>
+                          </div>
+                        )}
+
+                        {app.more_info_response_note && (
+                          <div className="p-2.5 bg-blue-50 border border-blue-200 rounded-lg text-blue-900">
+                            <span className="font-bold block">Candidate Response Submitted:</span>
+                            <span>{app.more_info_response_note}</span>
+                          </div>
+                        )}
+
+                        {screeningFeedback && (
+                          <div className={`p-2.5 rounded-lg border font-medium ${
+                            screeningFeedback.type === 'success'
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                              : 'bg-red-50 border-red-200 text-red-700'
+                          }`}>
+                            {screeningFeedback.text}
+                          </div>
+                        )}
+
+                        <textarea
+                          rows={2}
+                          value={screeningRemarks}
+                          onChange={e => setScreeningRemarks(e.target.value)}
+                          placeholder="Screening remarks, clarification request instructions, or rejection note..."
+                          className="w-full border border-primary-200 rounded-lg px-3 py-2 text-xs bg-white focus:outline-none focus:border-primary-500"
+                        />
+
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={Boolean(screeningBusy) || app.status === 'draft' || app.screening_status === 'shortlisted'}
+                            onClick={() => handleScreeningAction('shortlist')}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold disabled:opacity-50 cursor-pointer"
+                          >
+                            {screeningBusy === 'shortlist' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                            <span>Shortlist Candidate</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={
+                              Boolean(screeningBusy) ||
+                              app.status === 'draft' ||
+                              app.status === 'rejected' ||
+                              (app.effective_workflow_mode !== 'direct_interview' && app.screening_status !== 'shortlisted')
+                            }
+                            onClick={handleDispatchInvitation}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold disabled:opacity-50 cursor-pointer"
+                          >
+                            {screeningBusy === 'send_invite' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                            <span>
+                              {app.interview_invitation_status === 'sent' || app.interview_invitation_status === 'expired'
+                                ? 'Re-send WhatsApp Invite (5-Day)'
+                                : 'Send WhatsApp Invite (5-Day)'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={Boolean(screeningBusy) || app.status === 'draft'}
+                            onClick={() => handleScreeningAction('request_more_info')}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-300 text-amber-800 hover:bg-amber-50 font-bold disabled:opacity-50 cursor-pointer"
+                          >
+                            {screeningBusy === 'request_more_info' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                            <span>Request More Info</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={Boolean(screeningBusy) || app.status === 'draft' || app.screening_status === 'rejected'}
+                            onClick={() => handleScreeningAction('reject')}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-300 text-red-700 hover:bg-red-50 font-bold disabled:opacity-50 cursor-pointer"
+                          >
+                            {screeningBusy === 'reject' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                            <span>Reject in Screening</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={Boolean(screeningBusy)}
+                            onClick={() => handleScreeningAction('internal_remark')}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-primary-200 text-primary-700 hover:bg-primary-50 font-semibold disabled:opacity-50 cursor-pointer"
+                          >
+                            {screeningBusy === 'internal_remark' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                            <span>Add Internal Remark</span>
+                          </button>
+                        </div>
+
+                        {(invitations.length > 0 || screeningLogs.length > 0) && (
+                          <div className="pt-2 border-t border-primary-100 space-y-2">
+                            {invitations.length > 0 && (
+                              <div>
+                                <p className="text-[10px] font-bold uppercase text-primary-500 mb-1">WhatsApp Invitations</p>
+                                <div className="space-y-1">
+                                  {invitations.map(inv => (
+                                    <div key={inv.id} className="flex items-center justify-between gap-2 bg-white border border-primary-100 rounded-lg px-2.5 py-1.5">
+                                      <span className="font-semibold capitalize text-primary-800">{inv.status.replace(/_/g, ' ')}</span>
+                                      <span className="text-primary-500">
+                                        {inv.delivered_at ? `Delivered ${new Date(inv.delivered_at).toLocaleString('en-IN')}` : `Queued ${new Date(inv.queued_at).toLocaleString('en-IN')}`}
+                                        {inv.expires_at ? ` · Expires ${new Date(inv.expires_at).toLocaleDateString('en-IN')}` : ''}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {screeningLogs.length > 0 && (
+                              <div>
+                                <p className="text-[10px] font-bold uppercase text-primary-500 mb-1">Screening Activity Log</p>
+                                <div className="space-y-1 max-h-36 overflow-y-auto">
+                                  {screeningLogs.map(log => (
+                                    <div key={log.id} className="bg-white border border-primary-100 rounded-lg px-2.5 py-1.5 flex items-start justify-between gap-2">
+                                      <div className="min-w-0">
+                                        <span className="font-bold text-primary-800">{log.action.replace(/_/g, ' ')}</span>
+                                        {log.actor_role && <span className="text-primary-400 ml-1">({log.actor_role})</span>}
+                                        {log.remarks && <p className="text-primary-600 break-words">{log.remarks}</p>}
+                                      </div>
+                                      <span className="text-[10px] text-primary-400 shrink-0">
+                                        {new Date(log.created_at).toLocaleDateString('en-IN')}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </Section>
+                  )}
 
                   {/* Preferred Posting Locations & Mobility Consent Section */}
                   {preferredDistrictsList.length > 0 && (
