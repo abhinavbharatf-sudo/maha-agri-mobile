@@ -36,7 +36,7 @@ export default function JobDetail() {
   // Digital acknowledgement checkbox
   const [acknowledged, setAcknowledged] = useState(false);
   const [showDialog, setShowDialog] = useState(false);
-  const [ackHighlight, setAckHighlight] = useState(false);
+  const [ackHighlight] = useState(false);
   const [isSubmittingDeclaration, setIsSubmittingDeclaration] = useState(false);
 
   const ackRef = useRef<HTMLDivElement>(null);

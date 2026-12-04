@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import {
   Calendar,
@@ -13,16 +13,12 @@ import {
   X,
   ExternalLink,
   ShieldAlert,
-  Info,
-  User,
   Copy,
   Check,
   Video,
   FileText,
   AlertTriangle,
   ArrowRight,
-  HelpCircle,
-  ChevronRight
 } from 'lucide-react';
 import { useCandidateAuth } from '../lib/CandidateAuthContext';
 import {
@@ -762,13 +758,11 @@ export default function InterviewSchedule() {
             // Position Name & Application Number
             const positionTitle = application?.job_posting?.title || slot?.job_posting?.title || 'Applied Position';
             const applicationNumber = application?.application_number || null;
-            const candidateName = profile?.full_name || application?.candidate?.full_name || 'Candidate';
 
             // Slot details in IST
             const slotDate = slot?.slot_date || booking.booked_at;
             const slotTime = slot?.slot_time;
             const slotMode = slot?.mode || 'online';
-            const hoursRemaining = getHoursUntilSlot(slot?.slot_date, slot?.slot_time);
             const configuredDuration = resolveConfiguredInterviewDuration(slot, application);
             const isPastGrace = isSlotPastGracePeriod(slotDate, slotTime, configuredDuration);
 

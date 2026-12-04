@@ -226,6 +226,97 @@ export type RmsGenericMetadataRow = {
   [key: string]: unknown;
 };
 
+export interface CrmLeadRow {
+  id: string;
+  internal_candidate_id: string;
+  mobile_number: string;
+  alternate_mobile_number?: string | null;
+  email?: string | null;
+  first_name: string | null;
+  last_name: string | null;
+  district: string | null;
+  state: string;
+  lead_source: string;
+  lead_owner_id: string | null;
+  priority: string;
+  otp_verified_at: string | null;
+  lead_score: number;
+  is_blacklisted: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CrmActivityLogRow {
+  id: string;
+  lead_id: string;
+  activity_type: string;
+  description: string;
+  actor_id: string | null;
+  actor_type: string;
+  metadata: Record<string, any>;
+  created_at: string;
+}
+
+export interface CrmLeadCommentRow {
+  id: string;
+  lead_id: string;
+  user_id: string | null;
+  comment_text: string;
+  created_at: string;
+}
+
+export interface CrmCallHistoryRow {
+  id: string;
+  lead_id: string;
+  telecaller_id: string | null;
+  call_status: string;
+  disposition: string;
+  notes: string | null;
+  recording_ref?: string | null;
+  created_at: string;
+}
+
+export interface CrmWhatsappLogRow {
+  id: string;
+  lead_id: string;
+  template_name: string;
+  provider_response: unknown;
+  status: string;
+  error_message?: string | null;
+  delivery_timestamp?: string | null;
+  created_at: string;
+}
+
+export interface CrmLeadInterestedJobRow {
+  id: string;
+  lead_id: string;
+  job_posting_id: string;
+  application_id: string | null;
+  current_stage: string;
+  current_status?: string | null;
+  viewed_date: string;
+  last_activity: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface CrmFollowupReminderRow {
+  id: string;
+  lead_id: string;
+  creator_id: string | null;
+  assigned_to: string | null;
+  followup_date: string;
+  followup_type: string;
+  notes: string | null;
+  status: string;
+  is_recurring: boolean;
+  recurrence_pattern: string | null;
+  snoozed_count: number;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 type TableDef<Row, Insert = Partial<Mapped<Row>>, Update = Partial<Mapped<Row>>> = {
   Row: Mapped<Row>;
   Insert: Mapped<Insert>;
@@ -290,8 +381,13 @@ export interface Database {
       rms_technical_interruptions: TableDef<RmsGenericMetadataRow>;
       security_audit_logs: TableDef<RmsGenericMetadataRow>;
       whatsapp_message_logs: TableDef<RmsGenericMetadataRow>;
-      crm_leads: TableDef<RmsGenericMetadataRow>;
-      crm_activity_logs: TableDef<RmsGenericMetadataRow>;
+      crm_leads: TableDef<CrmLeadRow>;
+      crm_activity_logs: TableDef<CrmActivityLogRow>;
+      crm_lead_comments: TableDef<CrmLeadCommentRow>;
+      crm_call_history: TableDef<CrmCallHistoryRow>;
+      crm_whatsapp_logs: TableDef<CrmWhatsappLogRow>;
+      crm_lead_interested_jobs: TableDef<CrmLeadInterestedJobRow>;
+      crm_followup_reminders: TableDef<CrmFollowupReminderRow>;
     };
     Views: Record<string, never>;
     Functions: {

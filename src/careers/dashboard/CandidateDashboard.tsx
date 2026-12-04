@@ -2,13 +2,13 @@ import { useState, useEffect } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Calendar, CreditCard, FolderOpen, BookOpen, ArrowRight,
+  Calendar, FolderOpen, ArrowRight,
   CheckCircle2, Clock, AlertCircle, FileText,
-  TrendingUp, Award, Lock, ShieldAlert, X,
-  Check, AlertTriangle, ExternalLink, RefreshCw, ChevronRight,
-  MapPin, Layers, User, Phone, Mail, HelpCircle,
-  Hourglass, FileCheck, Headphones, Send, Info, Eye, Sprout,
-  LayoutGrid, List, Briefcase, Users, Activity, Megaphone, Copy, Compass, Video
+  Award, Lock, X,
+  Check, AlertTriangle, ChevronRight,
+  Layers, User,
+  FileCheck, Headphones, Send, Info,
+  Briefcase, Activity, Megaphone, Copy, Video
 } from 'lucide-react';
 import { useCandidateAuth } from '../lib/CandidateAuthContext';
 import {
@@ -30,7 +30,6 @@ import type {
   RmsTrainingBatch,
   RmsInterviewSlot,
 } from '../lib/types';
-import ApplicationStatusBadge from '../components/ApplicationStatusBadge';
 import {
   evaluateApplicationRecruitmentJourney,
   type ApplicationRecruitmentJourney,
@@ -57,7 +56,7 @@ export default function CandidateDashboard() {
   const [inspectedStageId, setInspectedStageId] = useState<string | null>(null);
   const [showAllApplications, setShowAllApplications] = useState<boolean>(false);
   const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
+  const [, setRefreshing] = useState(false);
 
   // Copy Candidate ID state
   const [copiedCandidateId, setCopiedCandidateId] = useState(false);
@@ -207,16 +206,10 @@ export default function CandidateDashboard() {
   const activeApp = applications.find(a => a.id === selectedAppId) || applications[0];
   const activeJourney = activeApp ? journeysByAppId[activeApp.id] : null;
 
-  const handleStageClick = (stage: RecruitmentStageInfo) => {
-    setInspectedStageId(stage.id);
-  };
-
   // Selected application specific data
   const activeBooking = activeApp ? bookings.find(b => b.application_id === activeApp.id) : null;
-  const activeDocs = activeApp ? documents.filter(d => d.application_id === activeApp.id) : [];
 
   // Stage 4 selection decision specifics
-  const isSelected = activeApp?.status === 'selected' || activeApp?.final_selection_status === 'selected';
   const isWaitlisted =
     activeApp?.status === 'wait_list' ||
     activeApp?.final_selection_status === 'wait_list' ||
@@ -331,40 +324,6 @@ export default function CandidateDashboard() {
     ? sortedDashboardApplications
     : sortedDashboardApplications.slice(0, 3);
 
-  // Current stage status helper for card badges
-  const getAppCardBadge = (app: RmsApplicationWithDetails, journey?: ApplicationRecruitmentJourney) => {
-    if (app.status === 'draft') {
-      return { label: 'Draft Form', color: 'bg-amber-100 text-amber-900 border-amber-300' };
-    }
-    if (app.status === 'selected' || app.final_selection_status === 'selected') {
-      return { label: 'Selected', color: 'bg-emerald-100 text-emerald-800 border-emerald-300' };
-    }
-    if (
-      app.status === 'wait_list' ||
-      app.final_selection_status === 'wait_list' ||
-      app.final_selection_status === 'waitlisted' ||
-      ((app.final_selection_status === 'on_hold' || app.status === 'under_review') &&
-        Boolean((app as any)?.final_selection_remarks?.includes('[Waitlisted]')))
-    ) {
-      return { label: 'Waitlisted', color: 'bg-amber-500 text-white border-amber-600' };
-    }
-    if (app.status === 'under_review' || app.final_selection_status === 'on_hold') {
-      return { label: 'On Hold', color: 'bg-amber-100 text-amber-900 border-amber-300' };
-    }
-    if (app.status === 'rejected' || app.final_selection_status === 'rejected') {
-      return { label: 'Not Selected', color: 'bg-red-100 text-red-800 border-red-300' };
-    }
-    const stage4 = journey?.stages.find(s => s.id === 'selection_result');
-    if (stage4 && stage4.state === 'in_progress') {
-      return { label: 'Result Pending', color: 'bg-amber-100 text-amber-900 border-amber-300' };
-    }
-    const stage3 = journey?.stages.find(s => s.id === 'interview_process');
-    if (stage3 && stage3.state === 'in_progress') {
-      return { label: 'Interview Scheduled', color: 'bg-blue-100 text-blue-900 border-blue-300' };
-    }
-    return { label: journey?.overallStatusLabel || 'Active', color: 'bg-slate-100 text-slate-800 border-slate-300' };
-  };
-
   // Compact Smart Stage Details Helper (Resolves Lifecycle Mapping & Contradictions)
   const getCompactStageDetails = (stage: RecruitmentStageInfo, journey: ApplicationRecruitmentJourney) => {
     const isCompleted = stage.state === 'completed';
@@ -443,7 +402,6 @@ export default function CandidateDashboard() {
             statusTone = 'action';
           }
           break;
-        case 'selection_result': statusText = 'Awaiting'; break;
         case 'document_verification': statusText = 'Under Review'; break;
         case 'provisional_call_letter': statusText = 'Awaiting Issue'; break;
         case 'training': statusText = 'In Training'; break;
@@ -473,29 +431,6 @@ export default function CandidateDashboard() {
       displayTitle,
       orderStr: String(stage.order).padStart(2, '0'),
       isSatisfied: isCompleted || isNotApplicable,
-    };
-  };
-
-  const getCardStageFooter = (app: RmsApplicationWithDetails, journey?: ApplicationRecruitmentJourney) => {
-    if (app.status === 'draft') {
-      return {
-        left: 'Draft / Incomplete Application',
-        right: 'Resume Application →',
-        isDraft: true,
-      };
-    }
-    const curStage = journey?.stages.find(s => s.id === journey.currentStageId) || journey?.stages[0];
-    const order = curStage?.order || 1;
-    const title = curStage?.title || 'Application';
-    let stateNote = '';
-    if (curStage?.state === 'in_progress') stateNote = ' (In Progress)';
-    else if (curStage?.state === 'action_required') stateNote = ' (Action Required)';
-    else if (app.final_selection_status === 'wait_list' || app.status === 'wait_list') stateNote = ' (Waitlisted)';
-
-    return {
-      left: `Stage ${order} of 9 | ${title}${stateNote}`,
-      right: '>',
-      isDraft: false,
     };
   };
 
@@ -623,7 +558,7 @@ export default function CandidateDashboard() {
   }).sort((a, b) => {
     if (a.deadline && !b.deadline) return -1;
     if (!a.deadline && b.deadline) return 1;
-    return new Date(a.createdDate).getTime() - new Date(b.createdDate).getTime();
+    return new Date(a.createdDate || 0).getTime() - new Date(b.createdDate || 0).getTime();
   }).slice(0, 5);
 
   // Section 5: Recent Updates (Max 5 official recruitment events across all candidate applications)
@@ -1222,10 +1157,8 @@ export default function CandidateDashboard() {
               const j = journeysByAppId[app.id];
               const isSelectedCard = app.id === selectedAppId;
               const isDraft = app.status === 'draft';
-              const cardFooter = getCardStageFooter(app, j);
               const jobTitle = app.job_posting?.title || 'Job Application';
               const isTech = /technical|engineer|developer|specialist|manager/i.test(jobTitle);
-              const isExtension = /extension|coordinator|officer|sales/i.test(jobTitle);
 
               const completedStages = j?.stages.filter(s => s.state === 'completed' || s.state === 'not_applicable').length || 0;
               const progressPct = Math.round((completedStages / 9) * 100);
@@ -1553,7 +1486,6 @@ export default function CandidateDashboard() {
                   const isSatisfied = details.isSatisfied;
                   const isInspected = stage.id === (curInspectedStage?.id || activeJourney.currentStageId);
                   const isCurrent = stage.id === activeJourney.currentStageId;
-                  const isLocked = stage.isLocked && !isSatisfied;
 
                   return (
                     <div

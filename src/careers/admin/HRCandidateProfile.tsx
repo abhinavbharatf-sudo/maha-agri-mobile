@@ -1,9 +1,9 @@
 import { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  X, User, Phone, MapPin, Briefcase, Calendar, FileText,
-  CreditCard, Clock, MessageSquare, CheckCircle, XCircle,
-  AlertTriangle, ChevronRight, ExternalLink, Download,
+  X, User, Phone, MapPin, Briefcase, FileText,
+  CreditCard, Clock, MessageSquare, CheckCircle,
+  AlertTriangle, ChevronRight, ExternalLink,
   Send, Loader2, Shield, Archive, Trash2, RotateCcw, AlertCircle, ShieldAlert,
   GraduationCap, Award, Printer
 } from 'lucide-react';

@@ -266,17 +266,19 @@ export async function upsertCandidateProfile(profile: Partial<RmsCandidateProfil
     }
 
     // Non-blocking sync to linked CRM lead record with explicit reporting
-    syncProfileToLead(data as RmsCandidateProfile)
-      .then(syncRes => {
-        if (!syncRes.success) {
-          console.warn('[upsertCandidateProfile] CRM Lead Sync reported warning/failure:', syncRes.error);
-        } else {
-          console.log('[upsertCandidateProfile] CRM Lead Sync succeeded for lead ID:', syncRes.leadId);
-        }
-      })
-      .catch(syncErr => {
-        console.error('[upsertCandidateProfile] CRM Lead Sync unexpected exception:', syncErr);
-      });
+    if (data) {
+      syncProfileToLead(data as RmsCandidateProfile)
+        .then(syncRes => {
+          if (!syncRes.success) {
+            console.warn('[upsertCandidateProfile] CRM Lead Sync reported warning/failure:', syncRes.error);
+          } else {
+            console.log('[upsertCandidateProfile] CRM Lead Sync succeeded for lead ID:', syncRes.leadId);
+          }
+        })
+        .catch(syncErr => {
+          console.error('[upsertCandidateProfile] CRM Lead Sync unexpected exception:', syncErr);
+        });
+    }
   }
 
   return { data: data as RmsCandidateProfile | null, error: null };
@@ -312,7 +314,7 @@ export async function getCampaign(id: string) {
 
 export async function upsertCampaign(campaign: Partial<RmsCampaign>) {
   const { data, error } = await supabase
-    .from('rms_campaigns' as never)
+    .from('rms_campaigns')
     .upsert(campaign)
     .select()
     .single();
@@ -1107,8 +1109,8 @@ export async function createApplication(payload: {
   }
 
   const { data, error } = await client
-    .from('rms_applications' as never)
-    .insert(insertRow)
+    .from('rms_applications')
+    .insert(insertRow as Partial<RmsApplication>)
     .select()
     .single();
 
@@ -1116,7 +1118,7 @@ export async function createApplication(payload: {
     // Handle concurrent insertion race: if duplicate key (23505) occurs, retrieve existing application
     if ((error as { code?: string })?.code === '23505') {
       const { data: racedApp } = await client
-        .from('rms_applications' as never)
+        .from('rms_applications')
         .select()
         .eq('candidate_id', payload.candidate_id)
         .eq('job_posting_id', payload.job_posting_id)
@@ -1139,7 +1141,7 @@ export async function updateApplicationStatus(
   notes?: string,
 ) {
   const { data, error } = await supabase
-    .from('rms_applications' as never)
+    .from('rms_applications')
     .update({ status, last_status_change_at: new Date().toISOString() })
     .eq('id', id)
     .select()
@@ -1148,7 +1150,7 @@ export async function updateApplicationStatus(
   if (!error && data) {
     const { data: { user } } = await supabase.auth.getUser();
     await supabase
-      .from('rms_application_status_log' as never)
+      .from('rms_application_status_log')
       .insert({ 
         application_id: id, 
         to_status: status, 
@@ -1529,7 +1531,7 @@ export async function listAllTrainingBatches(options?: { status?: string; search
     .order('created_at', { ascending: false });
 
   if (options?.status && options.status !== 'ALL') {
-    query = query.eq('status', options.status.toLowerCase());
+    query = query.eq('status', options.status.toLowerCase() as RmsTrainingBatch['status']);
   }
 
   const { data, error } = await query;
@@ -1724,41 +1726,33 @@ export async function listNotificationTemplates() {
 
 export async function upsertNotificationTemplate(template: Partial<RmsNotificationTemplate> & { event_key: string; channel: string; body: string }) {
   const { data, error } = await supabase
-    .from('rms_notification_templates' as never)
-    .upsert(template, { onConflict: 'event_key,channel' })
+    .from('rms_notification_templates')
+    .upsert(template as Partial<RmsNotificationTemplate>, { onConflict: 'event_key,channel' })
     .select()
     .single();
   return { data: data as RmsNotificationTemplate | null, error };
 }
 
 // ===== Dashboard summary helpers =====
-export async function getCandidateDashboardSummary(candidateId: string, userId: string) {
+export async function getCandidateDashboardSummary(candidateId: string, _userId: string) {
   const [
     applicationsRes,
     documentsRes,
-    paymentsRes,
   ] = await Promise.all([
     supabase
-      .from('rms_applications' as never)
+      .from('rms_applications')
       .select(`*, job_posting:rms_job_postings(id, title, slug), interview_booking:rms_interview_bookings(*, slot:rms_interview_slots(*))`)
       .eq('candidate_id', candidateId)
       .order('created_at', { ascending: false }),
     supabase
-      .from('rms_candidate_documents' as never)
+      .from('rms_candidate_documents')
       .select('*')
       .eq('candidate_id', candidateId)
       .in('status', ['pending', 'correction_required']),
-    supabase
-      .from('rms_payments' as never)
-      .select('*, application:rms_applications(job_posting:rms_job_postings(title))')
-      .in('status', ['pending', 'failed'])
-      .in('application_id',
-        // sub-select candidate's application IDs — handled via filter below
-        ['']),
   ]);
 
   return {
-    applications: (applicationsRes.data ?? []) as RmsApplicationWithDetails[],
+    applications: (applicationsRes.data ?? []) as unknown as RmsApplicationWithDetails[],
     pendingDocuments: (documentsRes.data ?? []) as RmsCandidateDocument[],
   };
 }
@@ -1921,7 +1915,7 @@ export async function updateJobInterviewLifecycle(
   };
 
   const { data, error } = await supabase
-    .from('rms_job_postings' as never)
+    .from('rms_job_postings')
     .update({
       vacancy_allocations: updatedAlloc,
       updated_at: new Date().toISOString(),
@@ -1934,18 +1928,18 @@ export async function updateJobInterviewLifecycle(
   if (!error && newStatus === 'cancelled' && details?.cancelScope === 'all_existing') {
     try {
       const { data: apps } = await supabase
-        .from('rms_applications' as never)
+        .from('rms_applications')
         .select('id')
         .eq('job_posting_id', jobPostingId);
 
       if (apps && apps.length > 0) {
         const appIds = (apps as any[]).map(a => a.id);
         await supabase
-          .from('rms_interview_bookings' as never)
+          .from('rms_interview_bookings')
           .update({
             attendance_status: 'cancelled',
             notes: `Interview drive cancelled by admin: ${details?.reason || 'Administrative cancellation'}`
-          })
+          } as never)
           .in('application_id', appIds)
           .eq('attendance_status', 'booked');
       }
@@ -1963,7 +1957,7 @@ export async function toggleJobInterviewBooking(jobPostingId: string, enabled: b
 
 export async function createInterviewSlot(slot: Partial<RmsInterviewSlot> & { slot_date: string; slot_time: string }) {
   const { data, error } = await supabase
-    .from('rms_interview_slots' as never)
+    .from('rms_interview_slots')
     .insert([slot])
     .select()
     .single();
@@ -1972,7 +1966,7 @@ export async function createInterviewSlot(slot: Partial<RmsInterviewSlot> & { sl
 
 export async function updateInterviewSlot(id: string, updates: Partial<RmsInterviewSlot & { interviewer_name?: string }>) {
   const { data, error } = await supabase
-    .from('rms_interview_slots' as never)
+    .from('rms_interview_slots')
     .update(updates)
     .eq('id', id)
     .select()
@@ -2217,7 +2211,7 @@ export async function bookApplicationToSlot(applicationId: string, slotId: strin
 
 export async function updateInterviewAttendance(bookingId: string, status: 'booked' | 'present' | 'absent' | 'rescheduled') {
   const { data, error } = await supabase
-    .from('rms_interview_bookings' as never)
+    .from('rms_interview_bookings')
     .update({ attendance_status: status })
     .eq('id', bookingId)
     .select()
@@ -2262,7 +2256,7 @@ async function syncCRMActivity(applicationId: string, activityType: string, desc
 
 export async function verifyDocument(docId: string, verifiedBy: string) {
   const { data, error } = await supabase
-    .from('rms_candidate_documents' as never)
+    .from('rms_candidate_documents')
     .update({ status: 'verified', verified_by: verifiedBy, verified_at: new Date().toISOString() })
     .eq('id', docId)
     .select()
@@ -2276,7 +2270,7 @@ export async function verifyDocument(docId: string, verifiedBy: string) {
 
 export async function rejectDocument(docId: string, reason: string, verifiedBy: string) {
   const { data, error } = await supabase
-    .from('rms_candidate_documents' as never)
+    .from('rms_candidate_documents')
     .update({ status: 'rejected', rejection_reason: reason, verified_by: verifiedBy, verified_at: new Date().toISOString() })
     .eq('id', docId)
     .select()
@@ -2290,7 +2284,7 @@ export async function rejectDocument(docId: string, reason: string, verifiedBy: 
 
 export async function requestDocumentCorrection(docId: string, reason: string) {
   const { data, error } = await supabase
-    .from('rms_candidate_documents' as never)
+    .from('rms_candidate_documents')
     .update({ status: 'correction_required', rejection_reason: reason })
     .eq('id', docId)
     .select()
@@ -2308,7 +2302,7 @@ export async function requestDocumentCorrection(docId: string, reason: string) {
 
 export async function addApplicationNote(applicationId: string, content: string, createdBy: string | null) {
   const { data, error } = await supabase
-    .from('rms_application_notes' as never)
+    .from('rms_application_notes')
     .insert([{ application_id: applicationId, content, created_by: createdBy }])
     .select()
     .single();
@@ -2393,13 +2387,13 @@ export async function listApplicationsForHR(filters?: {
       results = results.filter(a =>
         a.status === 'wait_list' ||
         a.final_selection_status === 'wait_list' ||
-        (a.status === 'under_review' && Boolean(a.final_selection_remarks) && a.final_selection_remarks.includes('[Waitlisted]'))
+        (a.status === 'under_review' && Boolean(a.final_selection_remarks?.includes('[Waitlisted]')))
       );
     } else if (filters.status === 'under_review') {
       results = results.filter(a =>
         a.status === 'under_review' &&
         a.final_selection_status !== 'wait_list' &&
-        !(Boolean(a.final_selection_remarks) && a.final_selection_remarks.includes('[Waitlisted]'))
+        !(a.final_selection_remarks?.includes('[Waitlisted]'))
       );
     } else {
       results = results.filter(a => a.status === filters.status);
@@ -2889,7 +2883,7 @@ export async function uploadCandidateDocument(
   if (uploadErr) return { data: null, error: uploadErr };
 
   const { data, error } = await client
-    .from('rms_candidate_documents' as never)
+    .from('rms_candidate_documents')
     .upsert([{
       candidate_id: candidateId,
       application_id: applicationId,
@@ -2908,7 +2902,7 @@ export async function uploadCandidateDocument(
 // ===== Dynamic Job Badges =====
 export async function listJobBadges(jobId: string) {
   const { data, error } = await supabase
-    .from('rms_job_badges' as never)
+    .from('rms_job_badges')
     .select('*')
     .eq('job_id', jobId)
     .order('order', { ascending: true });
@@ -2917,7 +2911,7 @@ export async function listJobBadges(jobId: string) {
 
 export async function upsertJobBadge(badge: Partial<RmsJobBadge> & { job_id: string; title: string }) {
   const { data, error } = await supabase
-    .from('rms_job_badges' as never)
+    .from('rms_job_badges')
     .upsert(badge, { onConflict: 'id' })
     .select()
     .single();
@@ -2925,13 +2919,13 @@ export async function upsertJobBadge(badge: Partial<RmsJobBadge> & { job_id: str
 }
 
 export async function deleteJobBadge(id: string) {
-  return supabase.from('rms_job_badges' as never).delete().eq('id', id);
+  return supabase.from('rms_job_badges').delete().eq('id', id);
 }
 
 // ===== Custom Recruitment Steps =====
 export async function listRecruitmentSteps(jobId: string) {
   const { data, error } = await supabase
-    .from('rms_recruitment_steps' as never)
+    .from('rms_recruitment_steps')
     .select('*')
     .eq('job_id', jobId)
     .order('order', { ascending: true });
@@ -2940,7 +2934,7 @@ export async function listRecruitmentSteps(jobId: string) {
 
 export async function upsertRecruitmentStep(step: Partial<RmsRecruitmentStep> & { job_id: string; label: string }) {
   const { data, error } = await supabase
-    .from('rms_recruitment_steps' as never)
+    .from('rms_recruitment_steps')
     .upsert(step, { onConflict: 'id' })
     .select()
     .single();
@@ -2948,13 +2942,13 @@ export async function upsertRecruitmentStep(step: Partial<RmsRecruitmentStep> & 
 }
 
 export async function deleteRecruitmentStep(id: string) {
-  return supabase.from('rms_recruitment_steps' as never).delete().eq('id', id);
+  return supabase.from('rms_recruitment_steps').delete().eq('id', id);
 }
 
 // ===== Custom Job FAQs =====
 export async function listJobFaqs(jobId: string) {
   const { data, error } = await supabase
-    .from('rms_job_faqs' as never)
+    .from('rms_job_faqs')
     .select('*')
     .eq('job_id', jobId)
     .order('order', { ascending: true });
@@ -2963,7 +2957,7 @@ export async function listJobFaqs(jobId: string) {
 
 export async function upsertJobFaq(faq: Partial<RmsJobFaq> & { job_id: string; question: string; answer: string }) {
   const { data, error } = await supabase
-    .from('rms_job_faqs' as never)
+    .from('rms_job_faqs')
     .upsert(faq, { onConflict: 'id' })
     .select()
     .single();
@@ -2971,7 +2965,7 @@ export async function upsertJobFaq(faq: Partial<RmsJobFaq> & { job_id: string; q
 }
 
 export async function deleteJobFaq(id: string) {
-  return supabase.from('rms_job_faqs' as never).delete().eq('id', id);
+  return supabase.from('rms_job_faqs').delete().eq('id', id);
 }
 
 // ============================================================
@@ -3691,7 +3685,7 @@ export async function listRescheduleRequests(status?: string): Promise<{ data: R
     .order('created_at', { ascending: false });
 
   if (status) {
-    query = query.eq('status', status);
+    query = query.eq('status', status as RmsRescheduleRequest['status']);
   }
 
   const { data, error } = await query;
@@ -3902,9 +3896,9 @@ export async function bulkCreateInterviewSlots(payload: {
   let totalInserted = 0;
   for (let i = 0; i < slotsToInsert.length; i += chunkSize) {
     const chunk = slotsToInsert.slice(i, i + chunkSize);
-    const { data: inserted, error: insertErr } = await (supabase
-      .from('rms_interview_slots' as never)
-      .insert(chunk) as any);
+    const { error: insertErr } = await supabase
+      .from('rms_interview_slots')
+      .insert(chunk);
 
     if (insertErr) {
       return { data: null, error: insertErr.message || 'Failed to insert generated interview slots.' };
@@ -4241,7 +4235,7 @@ export async function requestCandidateReschedule(
   let requiresAdminApproval = false;
   try {
     const { data: currentBooking } = await client
-      .from('rms_interview_bookings' as never)
+      .from('rms_interview_bookings')
       .select('id, slot_id, attendance_status, reschedule_count, is_reattempt, slot:rms_interview_slots(slot_date, slot_time, duration_minutes)')
       .eq('id', bookingId)
       .maybeSingle();

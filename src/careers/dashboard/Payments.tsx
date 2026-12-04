@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { CreditCard, CheckCircle2, AlertCircle, Clock, ExternalLink, IndianRupee, FileCheck, Loader2, ShieldCheck, Zap, Award } from 'lucide-react';
+import { CreditCard, CheckCircle2, AlertCircle, Clock, IndianRupee, FileCheck, Loader2, ShieldCheck, Zap, Award } from 'lucide-react';
 import { useCandidateAuth } from '../lib/CandidateAuthContext';
 import { getMyApplications, getMyPayments, initiateApplicationPayment, getMyAllAppointmentLetters, getCandidatePaymentAuthHeaders } from '../lib/api';
 import { isInterviewBookingUnlockedForApplication } from '../lib/recruitmentLifecycle';

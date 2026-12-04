@@ -152,7 +152,7 @@ export default function Step4Confirmation({
 
   // Interview Booking States
   const [interviewBooking, setInterviewBooking] = useState<(RmsInterviewBooking & { slot?: RmsInterviewSlot }) | null>(null);
-  const [bookingLoading, setBookingLoading] = useState<boolean>(true);
+  const [, setBookingLoading] = useState<boolean>(true);
   const [showSlotPicker, setShowSlotPicker] = useState<boolean>(false);
   const [availableSlots, setAvailableSlots] = useState<RmsInterviewSlot[]>([]);
   const [slotsLoading, setSlotsLoading] = useState<boolean>(false);
@@ -434,11 +434,6 @@ export default function Step4Confirmation({
       0
     );
   }, [availableSlots]);
-
-  const earliestAvailableDateDisplay = useMemo(() => {
-    if (dateSlotGroups.length === 0) return null;
-    return formatDatePillParts(dateSlotGroups[0].dateStr).fullDateDisplay;
-  }, [dateSlotGroups]);
 
   // Keep selectedDate valid if dateSlotGroups updates
   useEffect(() => {

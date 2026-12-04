@@ -2,8 +2,8 @@ import { useState, useEffect, useCallback } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Search, Filter, FileText, User, MapPin, Calendar, Briefcase,
-  ChevronDown, X, Eye, Archive, Trash2, RotateCcw, AlertCircle,
-  CheckCircle, Loader2, AlertTriangle, ShieldAlert, Download, GraduationCap
+  X, Eye, Archive, Trash2, RotateCcw, AlertCircle,
+  CheckCircle, Loader2, AlertTriangle, ShieldAlert, Download
 } from 'lucide-react';
 import { determineHighestQualificationIndex } from '../portal/types';
 import {

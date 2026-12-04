@@ -175,9 +175,13 @@ export function CandidateAuthProvider({ children }: { children: ReactNode }) {
       }
 
       setSession(sess);
-      loadProfile(sess.user.id, sessPhone).finally(() => {
-        if (mounted) setLoading(false);
-      });
+      if (sess) {
+        loadProfile(sess.user.id, sessPhone).finally(() => {
+          if (mounted) setLoading(false);
+        });
+      } else if (mounted) {
+        setLoading(false);
+      }
     });
 
     const { data: sub } = candidateSupabase.auth.onAuthStateChange((_event, newSession) => {

@@ -5,16 +5,21 @@
 // ============================================================================
 
 import * as crypto from 'crypto';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { RazorpayPaymentAdapter } from '../src/modules/integration/adapters/payment/razorpay-payment.adapter';
 import { RmsPaymentService } from '../src/modules/integration/services/rms-payment.service';
 import { PlatformNotificationService } from '../src/modules/platform/services/platform-notification.service';
 
 describe('RmsPaymentService — Careers Online Payment Workflow', () => {
   const TEST_SECRET = 'sandbox_secret_key_mock_123';
+  const USER_1 = '11111111-1111-4111-8111-111111111101';
+  const USER_2 = '11111111-1111-4111-8111-111111111102';
+  const USER_3 = '11111111-1111-4111-8111-111111111103';
+  const ATTACKER_USER = '99999999-9999-4999-8999-999999999999';
   let razorpayAdapter: RazorpayPaymentAdapter;
   let notificationService: PlatformNotificationService;
   let mockPrisma: any;
+  let paymentsRows: any[];
   let rmsPaymentService: RmsPaymentService;
 
   beforeEach(() => {
@@ -24,57 +29,115 @@ describe('RmsPaymentService — Careers Online Payment Workflow', () => {
 
     razorpayAdapter = new RazorpayPaymentAdapter();
     notificationService = new PlatformNotificationService();
+    paymentsRows = [];
+
+    const appRows: Record<string, any> = {
+      'app-paid-1': {
+        id: 'app-paid-1',
+        application_number: 'ABF-APP-000101',
+        status: 'payment_pending',
+        candidate_id: 'cand-uuid-1',
+        candidate_user_id: USER_1,
+        job_title: 'Taluka Agricultural Assistant',
+        fee_amount: 500,
+        full_name: 'Aniket Deshmukh',
+        mobile: '9822012345',
+        email: 'aniket@example.com',
+        onboarding_payment_status: null,
+      },
+      'app-already-paid': {
+        id: 'app-already-paid',
+        application_number: 'ABF-APP-000102',
+        status: 'payment_successful',
+        candidate_id: 'cand-uuid-2',
+        candidate_user_id: USER_2,
+        job_title: 'District Coordinator',
+        fee_amount: 1000,
+        full_name: 'Suresh Patil',
+        mobile: '9822054321',
+        onboarding_payment_status: null,
+      },
+      'app-free-job': {
+        id: 'app-free-job',
+        application_number: 'ABF-APP-000103',
+        status: 'payment_pending',
+        candidate_id: 'cand-uuid-3',
+        candidate_user_id: USER_3,
+        job_title: 'Field Volunteer',
+        fee_amount: 0,
+        full_name: 'Ramesh Kadam',
+        mobile: '9822099999',
+        onboarding_payment_status: null,
+      },
+    };
 
     mockPrisma = {
       isDbConnected: true,
-      $queryRawUnsafe: jest.fn().mockImplementation((query: string, appId: string) => {
-        // Return authoritative mock row from PostgreSQL
-        if (appId === 'app-paid-1') {
+      $transaction: jest.fn().mockImplementation(async (fn: any) => fn(mockPrisma)),
+      $queryRawUnsafe: jest.fn().mockImplementation((query: string, ...args: any[]) => {
+        if (query.includes('FROM public.rms_applications a') && query.includes('JOIN public.rms_job_postings j')) {
+          const row = appRows[args[0]];
+          return Promise.resolve(row ? [{ ...row }] : []);
+        }
+        if (query.includes("status IN ('success', 'waived')")) {
+          const [appId, paymentType] = args;
+          return Promise.resolve(
+            paymentsRows.filter(
+              (p) => p.application_id === appId && p.payment_type === paymentType && ['success', 'waived'].includes(p.status),
+            ),
+          );
+        }
+        if (query.includes('FROM public.rms_applications a') && query.includes('LEFT JOIN public.rms_payments p')) {
+          const [appId, orderId] = args;
+          const row = appRows[appId];
+          if (!row) return Promise.resolve([]);
+          const pMatch = paymentsRows.find((p) => p.application_id === appId && p.gateway_order_id === orderId);
           return Promise.resolve([
             {
-              id: 'app-paid-1',
-              application_number: 'ABF-APP-000101',
-              status: 'payment_pending',
-              candidate_id: 'cand-uuid-1',
-              job_title: 'Taluka Agricultural Assistant',
-              application_fee_amount: 500, // Authoritative fee
-              full_name: 'Aniket Deshmukh',
-              mobile: '9822012345',
-              email: 'aniket@example.com',
+              id: row.id,
+              candidate_user_id: row.candidate_user_id,
+              payment_row_id: pMatch ? pMatch.id : null,
+              db_payment_type: pMatch ? pMatch.payment_type : null,
+              payment_row_status: pMatch ? pMatch.status : null,
             },
           ]);
         }
-        if (appId === 'app-already-paid') {
-          return Promise.resolve([
-            {
-              id: 'app-already-paid',
-              application_number: 'ABF-APP-000102',
-              status: 'payment_successful',
-              candidate_id: 'cand-uuid-2',
-              job_title: 'District Coordinator',
-              application_fee_amount: 1000,
-              full_name: 'Suresh Patil',
-              mobile: '9822054321',
-            },
-          ]);
+        if (query.includes('WHERE gateway_order_id = $1') && !query.includes('status =')) {
+          const match = paymentsRows.find((p) => p.gateway_order_id === args[0]);
+          return Promise.resolve(match ? [match] : []);
         }
-        if (appId === 'app-free-job') {
-          return Promise.resolve([
-            {
-              id: 'app-free-job',
-              application_number: 'ABF-APP-000103',
-              status: 'payment_pending',
-              candidate_id: 'cand-uuid-3',
-              job_title: 'Field Volunteer',
-              application_fee_amount: 0, // Free position
-              full_name: 'Ramesh Kadam',
-              mobile: '9822099999',
-            },
-          ]);
+        if (query.includes("WHERE gateway_payment_id = $1 OR (gateway_order_id = $2 AND status = 'success')")) {
+          const [payId, orderId] = args;
+          const match = paymentsRows.find(
+            (p) => p.gateway_payment_id === payId || (p.gateway_order_id === orderId && p.status === 'success'),
+          );
+          return Promise.resolve(match ? [match] : []);
         }
         return Promise.resolve([]);
       }),
-      $executeRawUnsafe: jest.fn().mockResolvedValue(1),
+      $executeRawUnsafe: jest.fn().mockImplementation((query: string, ...args: any[]) => {
+        if (query.includes('INSERT INTO public.rms_payments')) {
+          paymentsRows.push({
+            id: `pay-row-${paymentsRows.length + 1}`,
+            application_id: args[0],
+            payment_type: args[1],
+            amount: args[2],
+            fee_label: args[3],
+            gateway_order_id: args[4],
+            gateway_payment_id: null,
+            status: 'initiated',
+          });
+        } else if (query.includes('UPDATE public.rms_payments')) {
+          const [gatewayPaymentId, appId, orderId, paymentType] = args;
+          for (const row of paymentsRows) {
+            if (row.application_id === appId && row.payment_type === paymentType && row.gateway_order_id === orderId) {
+              row.status = 'success';
+              row.gateway_payment_id = gatewayPaymentId;
+            }
+          }
+        }
+        return Promise.resolve(1);
+      }),
     };
 
     rmsPaymentService = new RmsPaymentService(
@@ -93,6 +156,7 @@ describe('RmsPaymentService — Careers Online Payment Workflow', () => {
     it('creates an online order using the authoritative fee from the database', async () => {
       const order = await rmsPaymentService.createOrder({
         applicationId: 'app-paid-1',
+        authUserId: USER_1,
         customerName: 'Aniket Deshmukh',
         customerPhone: '9822012345',
       });
@@ -105,19 +169,21 @@ describe('RmsPaymentService — Careers Online Payment Workflow', () => {
       expect(mockPrisma.$executeRawUnsafe).toHaveBeenCalled();
     });
 
-    it('rejects order creation if candidateId does not match the application owner', async () => {
+    it('rejects order creation if authenticated user does not match the application owner', async () => {
       await expect(
         rmsPaymentService.createOrder({
           applicationId: 'app-paid-1',
+          authUserId: ATTACKER_USER,
           candidateId: 'attacker-candidate-uuid-999',
         }),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toThrow(ForbiddenException);
     });
 
     it('rejects order creation if the application is already paid', async () => {
       await expect(
         rmsPaymentService.createOrder({
           applicationId: 'app-already-paid',
+          authUserId: USER_2,
         }),
       ).rejects.toThrow(BadRequestException);
     });
@@ -126,6 +192,7 @@ describe('RmsPaymentService — Careers Online Payment Workflow', () => {
       await expect(
         rmsPaymentService.createOrder({
           applicationId: 'app-free-job',
+          authUserId: USER_3,
         }),
       ).rejects.toThrow(BadRequestException);
     });
@@ -136,6 +203,7 @@ describe('RmsPaymentService — Careers Online Payment Workflow', () => {
     it('successfully verifies a valid Razorpay HMAC-SHA256 signature and transitions state', async () => {
       const order = await rmsPaymentService.createOrder({
         applicationId: 'app-paid-1',
+        authUserId: USER_1,
       });
 
       const paymentId = 'pay_test_succ_001';
@@ -146,6 +214,7 @@ describe('RmsPaymentService — Careers Online Payment Workflow', () => {
 
       const result = await rmsPaymentService.verifyPayment({
         applicationId: 'app-paid-1',
+        authUserId: USER_1,
         orderId: order.orderId,
         paymentId,
         signature: validSignature,
@@ -163,11 +232,13 @@ describe('RmsPaymentService — Careers Online Payment Workflow', () => {
     it('rejects payment verification with an invalid signature', async () => {
       const order = await rmsPaymentService.createOrder({
         applicationId: 'app-paid-1',
+        authUserId: USER_1,
       });
 
       await expect(
         rmsPaymentService.verifyPayment({
           applicationId: 'app-paid-1',
+          authUserId: USER_1,
           orderId: order.orderId,
           paymentId: 'pay_test_tampered',
           signature: 'invalid_forged_signature_hex_value',
@@ -181,6 +252,7 @@ describe('RmsPaymentService — Careers Online Payment Workflow', () => {
     it('processes payment.captured webhook with valid HMAC signature', async () => {
       const order = await rmsPaymentService.createOrder({
         applicationId: 'app-paid-1',
+        authUserId: USER_1,
       });
 
       const paymentId = 'pay_captured_webhook_001';
@@ -235,6 +307,7 @@ describe('RmsPaymentService — Careers Online Payment Workflow', () => {
     it('handles duplicate / replayed callbacks idempotently without re-executing transitions', async () => {
       const order = await rmsPaymentService.createOrder({
         applicationId: 'app-paid-1',
+        authUserId: USER_1,
       });
 
       const paymentId = 'pay_replay_test_001';
@@ -246,6 +319,7 @@ describe('RmsPaymentService — Careers Online Payment Workflow', () => {
       // First verification
       const res1 = await rmsPaymentService.verifyPayment({
         applicationId: 'app-paid-1',
+        authUserId: USER_1,
         orderId: order.orderId,
         paymentId,
         signature: validSignature,
@@ -257,6 +331,7 @@ describe('RmsPaymentService — Careers Online Payment Workflow', () => {
       // Replayed verification with identical paymentId
       const res2 = await rmsPaymentService.verifyPayment({
         applicationId: 'app-paid-1',
+        authUserId: USER_1,
         orderId: order.orderId,
         paymentId,
         signature: validSignature,

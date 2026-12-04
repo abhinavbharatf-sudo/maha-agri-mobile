@@ -2,11 +2,11 @@ import { useState, useEffect, useRef } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  LayoutDashboard, RefreshCw, Briefcase, User, FileText, Calendar, CreditCard,
+  LayoutDashboard, RefreshCw, User, FileText, Calendar, CreditCard,
   FolderOpen, Bell, Award,
-  LogOut, Menu, X, ChevronRight, ChevronDown, Sprout, Lock, Settings,
-  HelpCircle, MessageSquare, Headphones, CheckCircle2,
-  Phone, AlertTriangle, Send, Star, ExternalLink, Globe, Search, Users
+  LogOut, Menu, X, ChevronDown, Lock,
+  Headphones, CheckCircle2,
+  Send, Star, Search, Users
 } from 'lucide-react';
 import { useCandidateAuth } from '../lib/CandidateAuthContext';
 import { getMyApplications, listMyNotifications } from '../lib/api';
@@ -69,11 +69,8 @@ export default function CandidateDashboardLayout() {
   const [feedbackRating, setFeedbackRating] = useState(5);
   const [feedbackText, setFeedbackText] = useState('');
 
-  // Bilingual display state
-  const [currentLang, setCurrentLang] = useState<'mr' | 'en'>('en');
-
   // Application count & unread notifications for sidebar badge
-  const [appCount, setAppCount] = useState<number>(0);
+  const [, setAppCount] = useState<number>(0);
   const [candidateApps, setCandidateApps] = useState<any[]>([]);
   const [unreadNotifCount, setUnreadNotifCount] = useState<number>(0);
   const [searchQuery, setSearchQuery] = useState('');

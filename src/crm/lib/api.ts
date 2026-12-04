@@ -1,4 +1,5 @@
 import { supabase } from '../../lib/supabase/client';
+import type { RoleKey } from '../../lib/types/database';
 import { sendDirectOtp } from '../../services/whatsappService';
 import { normalizeMobileNumber } from '../../lib/utils';
 
@@ -27,6 +28,7 @@ export interface CRMLead {
   candidate_profile?: {
     id: string;
     candidate_id: string;
+    full_name?: string | null;
     taluka: string | null;
     district: string | null;
     profile_complete: boolean;
@@ -463,7 +465,7 @@ export async function fetchLeads(): Promise<CRMLead[]> {
     }
   }
 
-  return leads as CRMLead[];
+  return leads as unknown as CRMLead[];
 }
 
 export async function fetchLeadDetails(leadId: string) {
@@ -664,7 +666,7 @@ export async function logActivity(
   activityType: string,
   description: string,
   actorId: string | null,
-  actorType: 'Candidate' | 'Telecaller' | 'HR' | 'System' = 'System',
+  actorType: 'Candidate' | 'Telecaller' | 'HR' | 'Supervisor' | 'System' = 'System',
   metadata: Record<string, any> = {}
 ) {
   const { error } = await supabase
@@ -1326,7 +1328,7 @@ export async function scheduleFollowUp(
   userId: string
 ) {
   const { data, error } = await supabase
-    .from('crm_followup_reminders' as never)
+    .from('crm_followup_reminders')
     .insert({
       lead_id: leadId,
       followup_date: followupDate,
@@ -1359,7 +1361,7 @@ export async function scheduleFollowUp(
 // 8. Hybrid Lead Assignment & Staff Management
 // ------------------------------------------------------------------
 
-const CRM_STAFF_ROLES = ['telecaller', 'team_leader', 'crm_manager', 'admin', 'super_admin'];
+const CRM_STAFF_ROLES: readonly RoleKey[] = ['telecaller', 'team_leader', 'crm_manager', 'admin', 'super_admin'];
 
 /**
  * Resolves all active staff members with CRM operational roles.
@@ -1391,7 +1393,7 @@ export async function fetchEligibleStaff(): Promise<CRMStaffMember[]> {
     }
 
     return profiles.map(p => {
-      const role = roleMap.get(p.role_id);
+      const role = p.role_id ? roleMap.get(p.role_id) : undefined;
       return {
         id: p.id,
         full_name: p.full_name || p.email?.split('@')[0] || 'Staff Member',
@@ -1816,7 +1818,7 @@ export async function fetchUnifiedLeadTimeline(leadId: string): Promise<Array<{
 
     // 4. Follow-up Reminders
     const { data: followups } = await supabase
-      .from('crm_followup_reminders' as never)
+      .from('crm_followup_reminders')
       .select('*')
       .eq('lead_id', leadId)
       .order('created_at', { ascending: false });

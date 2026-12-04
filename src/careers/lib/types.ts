@@ -297,6 +297,7 @@ export interface RmsJobPosting {
   status: JobStatus;
   // HR-configurable extended fields
   total_vacancies: number | null;
+  vacancies_count?: number | null;
   vacancies_per_district: number | null;
   vacancies_per_taluka: number | null;
   min_age: number | null;
@@ -613,7 +614,7 @@ export interface RmsInterviewSlot {
   panel_ids: string[];
   capacity: number;
   booked_count: number;
-  status: 'open' | 'available' | 'full' | 'cancelled' | 'completed';
+  status: 'open' | 'available' | 'full' | 'cancelled' | 'completed' | 'blocked';
   created_by: string | null;
   created_at: string;
 }
@@ -765,6 +766,7 @@ export interface RmsInterviewBooking {
   interviewer_id?: string | null;
   google_meet_link?: string | null;
   reschedule_count: number;
+  is_reattempt?: boolean | null;
   no_show_recorded_at?: string | null;
   no_show_reattempt_approved: boolean;
   no_show_approved_by?: string | null;
@@ -929,6 +931,7 @@ export interface RmsJobBadge {
   id: string;
   job_id: string;
   title: string;
+  label?: string | null;
   color: string;
   order: number;
   enabled: boolean;

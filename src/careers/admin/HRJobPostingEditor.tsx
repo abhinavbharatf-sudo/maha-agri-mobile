@@ -4,13 +4,11 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   Plus, Edit2, ArrowRight, Briefcase, CheckCircle, AlertCircle, Archive, Eye, X,
   Trash2, MoreVertical, Copy, EyeOff, Clock, Star, Flame, ChevronUp, ChevronDown,
-  Pin, Search, Filter, Users, FileText, Calendar, TrendingUp, MousePointerClick,
-  UserCheck, Award, ArrowLeftCircle, Ban, Send, RotateCcw,
+  Pin, Search, Users, FileText, TrendingUp, MousePointerClick,
+  Ban, Send,
   CalendarClock, Radio, CheckSquare, ShieldAlert, Zap, Activity, Info,
-  GraduationCap, HelpCircle, GitBranch, MapPin, IndianRupee, ExternalLink,
-  Save, CheckCircle2, ClipboardList, Mail, Settings, Loader2,
-  Building2, Globe, Compass, Layers, Calculator, Sliders, Square, ChevronRight,
-  Sparkles,
+  HelpCircle, GitBranch,
+  Save, CheckCircle2, ClipboardList, Mail, Loader2,
 } from 'lucide-react';
 import HRBadgeManager from './HRBadgeManager';
 import HRFlowManager from './HRFlowManager';
@@ -31,12 +29,10 @@ import type {
 } from '../lib/types';
 import {
   EMPLOYMENT_TYPE_LABELS, JOB_STATUS_OPTIONS, JOB_STATUS_CONFIG,
-  JOB_LOCATION_TYPES, MAHARASHTRA_REGIONS, MAHARASHTRA_DISTRICTS,
 } from '../lib/constants';
 import {
-  calculateVacancies, generatePublicLocationString, validateVacancyAllocations,
+  validateVacancyAllocations,
 } from '../lib/vacancyCalculator';
-import { getTalukasForDistrict } from '../../data/maharashtraGeography';
 
 const EMPTY_JOB: Partial<RmsJobPosting> = {
   title: '', slug: '', department: '', location: '', employment_type: 'full_time',
@@ -232,7 +228,7 @@ export default function HRJobPostingEditor() {
 
   // Bulk selection
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [bulkAction, setBulkAction] = useState<string | null>(null);
+  const [, setBulkAction] = useState<string | null>(null);
 
   // Expanded analytics
   const [expandedJobId, setExpandedJobId] = useState<string | null>(null);
@@ -468,7 +464,7 @@ export default function HRJobPostingEditor() {
     setArchiving(true); setArchiveError(null);
     const { error: err } = await archiveJob(archiveTarget.id);
     setArchiving(false);
-    if (err) { setArchiveError(err.message); return; }
+    if (err) { setArchiveError(err); return; }
     setArchiveTarget(null);
     showSuccess(`"${archiveTarget.title}" has been moved to trash.`);
     load();
@@ -485,7 +481,7 @@ export default function HRJobPostingEditor() {
         )
       : [];
     const normalizedDocs = Array.isArray(job.required_documents)
-      ? job.required_documents.map(item =>
+      ? job.required_documents.map((item: string | { key: string; label: string }) =>
           typeof item === 'string' ? { key: item.toLowerCase().replace(/\s+/g, '_'), label: item } : item
         )
       : [];
@@ -632,10 +628,10 @@ export default function HRJobPostingEditor() {
     if (ids.length === 0) return;
     let err: { message?: string } | null = null;
     switch (action) {
-      case 'publish':        err = await bulkJobStatus(ids, 'published'); break;
-      case 'hide':           err = await bulkJobStatus(ids, 'hidden'); break;
-      case 'archive':        err = await bulkArchiveJobs(ids); break;
-      case 'close_apps':     err = await bulkJobStatus(ids, 'applications_closed'); break;
+      case 'publish':        err = (await bulkJobStatus(ids, 'published')).error; break;
+      case 'hide':           err = (await bulkJobStatus(ids, 'hidden')).error; break;
+      case 'archive':        err = (await bulkArchiveJobs(ids)).error; break;
+      case 'close_apps':     err = (await bulkJobStatus(ids, 'applications_closed')).error; break;
     }
     if (err?.message) { setError(err.message); setBulkAction(null); return; }
     showSuccess(`${ids.length} job(s) updated.`);
@@ -1540,7 +1536,7 @@ export default function HRJobPostingEditor() {
                 <HRQuestionnaireBuilder
                   job={formData}
                   onChange={q => set('questionnaire', q)}
-                  onSave={handleSave}
+                  onSave={(mode) => handleSave(undefined, mode)}
                   saving={saving}
                 />
               </div>
@@ -1912,7 +1908,7 @@ interface FormDataType {
 
 function SchedulingSection({ formData, set }: {
   formData: FormDataType;
-  set: (k: string, v: unknown) => void;
+  set: (k: keyof RmsJobPosting, v: unknown) => void;
 }) {
   const isScheduled = !!formData.publish_date;
   const now = new Date();
