@@ -290,3 +290,84 @@ export async function sendOnboardingPaymentWindowTemplate(
     paymentDeadlineFormatted
   ]);
 }
+
+export interface SendInterviewInvitationPayload {
+  applicationId: string;
+  notes?: string;
+  bookingUrl?: string;
+  accessToken?: string;
+}
+
+export interface SendInterviewInvitationResponse extends DirectOtpResult {
+  invitation_id?: string;
+  invite_token?: string;
+  expires_at?: string | null;
+  invitation_status?: string;
+  screening_status?: string;
+}
+
+/**
+ * Dispatches an HR/Admin authenticated WhatsApp Interview Invitation via the `whatsapp` Edge Function.
+ * Enforces fail-closed credential and Bearer JWT checks.
+ */
+export async function sendInterviewInvitationAction(
+  payload: SendInterviewInvitationPayload
+): Promise<SendInterviewInvitationResponse> {
+  const credCheck = validateWhatsAppCredentials();
+  if (!credCheck.valid) {
+    return {
+      success: false,
+      configError: true,
+      error: credCheck.error || 'WhatsApp API configuration error.',
+    };
+  }
+
+  if (!payload.accessToken) {
+    return {
+      success: false,
+      error: 'HR or Admin authentication token is required to dispatch an interview invitation.',
+    };
+  }
+
+  try {
+    const endpoint = `${env.supabaseUrl.replace(/\/$/, '')}/functions/v1/whatsapp`;
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${payload.accessToken}`,
+        apikey: env.supabaseAnonKey,
+      },
+      body: JSON.stringify({
+        action: 'sendInterviewInvitation',
+        application_id: payload.applicationId,
+        notes: payload.notes || null,
+        booking_url: payload.bookingUrl || undefined,
+      }),
+    });
+
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data?.success === false) {
+      return {
+        success: false,
+        error: data?.error || `Interview invitation dispatch failed (HTTP ${response.status})`,
+      };
+    }
+
+    return {
+      success: true,
+      sent: true,
+      invitation_id: data?.invitation_id,
+      invite_token: data?.invite_token,
+      expires_at: data?.expires_at ?? null,
+      invitation_status: data?.invitation_status,
+      screening_status: data?.screening_status,
+    };
+  } catch (err) {
+    const errorDetail = err instanceof Error ? err.message : String(err);
+    return {
+      success: false,
+      error: `WhatsApp Gateway Unreachable: ${errorDetail}`,
+    };
+  }
+}

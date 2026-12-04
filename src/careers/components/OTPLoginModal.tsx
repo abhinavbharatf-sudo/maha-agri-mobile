@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Phone, MessageSquare, ArrowRight, RefreshCw, X, CheckCircle, Shield, AlertTriangle } from 'lucide-react';
+import { Phone, ArrowRight, RefreshCw, X, CheckCircle, Shield } from 'lucide-react';
 import { useCandidateAuth } from '../lib/CandidateAuthContext';
 import { normalizeMobileNumber } from '../../lib/utils';
 import { isDummyOtpMode, verifyDummyOtp, DUMMY_OTP_CODE } from '../lib/dummyOtp';
@@ -25,7 +25,6 @@ export default function OTPLoginModal({ isOpen, onClose, onSuccess, title, subti
   const [resendTimer, setResendTimer] = useState(0);
   const [sentSuccess, setSentSuccess] = useState(false);
   const otpRefs = useRef<(HTMLInputElement | null)[]>([]);
-  const generatedOtpRef = useRef('');
 
   const dummyActive = isDummyOtpMode();
 

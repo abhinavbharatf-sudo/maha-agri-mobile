@@ -2,13 +2,13 @@ import { useState, useEffect } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Calendar, CreditCard, FolderOpen, BookOpen, ArrowRight,
+  Calendar, FolderOpen, ArrowRight,
   CheckCircle2, Clock, AlertCircle, FileText,
-  TrendingUp, Award, Lock, ShieldAlert, X,
-  Check, AlertTriangle, ExternalLink, RefreshCw, ChevronRight,
-  MapPin, Layers, User, Phone, Mail, HelpCircle,
-  Hourglass, FileCheck, Headphones, Send, Info, Eye, Sprout,
-  LayoutGrid, List, Briefcase, Users, Activity, Megaphone, Copy, Compass, Video
+  Award, Lock, X,
+  Check, AlertTriangle, ChevronRight,
+  Layers, User,
+  FileCheck, Headphones, Send, Info,
+  Briefcase, Activity, Megaphone, Copy, Video
 } from 'lucide-react';
 import { useCandidateAuth } from '../lib/CandidateAuthContext';
 import {
@@ -18,6 +18,7 @@ import {
   getMyDocuments,
   getMyAllAppointmentLetters,
   getMyTraining,
+  submitMoreInfoResponse,
 } from '../lib/api';
 import type {
   RmsApplicationWithDetails,
@@ -29,7 +30,6 @@ import type {
   RmsTrainingBatch,
   RmsInterviewSlot,
 } from '../lib/types';
-import ApplicationStatusBadge from '../components/ApplicationStatusBadge';
 import {
   evaluateApplicationRecruitmentJourney,
   type ApplicationRecruitmentJourney,
@@ -56,7 +56,7 @@ export default function CandidateDashboard() {
   const [inspectedStageId, setInspectedStageId] = useState<string | null>(null);
   const [showAllApplications, setShowAllApplications] = useState<boolean>(false);
   const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
+  const [, setRefreshing] = useState(false);
 
   // Copy Candidate ID state
   const [copiedCandidateId, setCopiedCandidateId] = useState(false);
@@ -75,6 +75,29 @@ export default function CandidateDashboard() {
   const [supportCategory, setSupportCategory] = useState('interview');
   const [supportSubject, setSupportSubject] = useState('');
   const [supportMessage, setSupportMessage] = useState('');
+
+  // HR Screening clarification / more-info response state
+  const [moreInfoText, setMoreInfoText] = useState('');
+  const [moreInfoSubmitting, setMoreInfoSubmitting] = useState(false);
+  const [moreInfoFeedback, setMoreInfoFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const handleSubmitMoreInfo = async (applicationId: string) => {
+    if (!moreInfoText.trim()) {
+      setMoreInfoFeedback({ type: 'error', text: 'Please enter your clarification response for HR.' });
+      return;
+    }
+    setMoreInfoSubmitting(true);
+    setMoreInfoFeedback(null);
+    const res = await submitMoreInfoResponse(applicationId, moreInfoText.trim());
+    setMoreInfoSubmitting(false);
+    if (res.error) {
+      setMoreInfoFeedback({ type: 'error', text: res.error });
+      return;
+    }
+    setMoreInfoText('');
+    setMoreInfoFeedback({ type: 'success', text: 'Clarification submitted successfully. HR will resume screening your profile.' });
+    await loadDashboardData();
+  };
 
   useEffect(() => {
     if (!profile) return;
@@ -183,16 +206,10 @@ export default function CandidateDashboard() {
   const activeApp = applications.find(a => a.id === selectedAppId) || applications[0];
   const activeJourney = activeApp ? journeysByAppId[activeApp.id] : null;
 
-  const handleStageClick = (stage: RecruitmentStageInfo) => {
-    setInspectedStageId(stage.id);
-  };
-
   // Selected application specific data
   const activeBooking = activeApp ? bookings.find(b => b.application_id === activeApp.id) : null;
-  const activeDocs = activeApp ? documents.filter(d => d.application_id === activeApp.id) : [];
 
   // Stage 4 selection decision specifics
-  const isSelected = activeApp?.status === 'selected' || activeApp?.final_selection_status === 'selected';
   const isWaitlisted =
     activeApp?.status === 'wait_list' ||
     activeApp?.final_selection_status === 'wait_list' ||
@@ -307,40 +324,6 @@ export default function CandidateDashboard() {
     ? sortedDashboardApplications
     : sortedDashboardApplications.slice(0, 3);
 
-  // Current stage status helper for card badges
-  const getAppCardBadge = (app: RmsApplicationWithDetails, journey?: ApplicationRecruitmentJourney) => {
-    if (app.status === 'draft') {
-      return { label: 'Draft Form', color: 'bg-amber-100 text-amber-900 border-amber-300' };
-    }
-    if (app.status === 'selected' || app.final_selection_status === 'selected') {
-      return { label: 'Selected', color: 'bg-emerald-100 text-emerald-800 border-emerald-300' };
-    }
-    if (
-      app.status === 'wait_list' ||
-      app.final_selection_status === 'wait_list' ||
-      app.final_selection_status === 'waitlisted' ||
-      ((app.final_selection_status === 'on_hold' || app.status === 'under_review') &&
-        Boolean((app as any)?.final_selection_remarks?.includes('[Waitlisted]')))
-    ) {
-      return { label: 'Waitlisted', color: 'bg-amber-500 text-white border-amber-600' };
-    }
-    if (app.status === 'under_review' || app.final_selection_status === 'on_hold') {
-      return { label: 'On Hold', color: 'bg-amber-100 text-amber-900 border-amber-300' };
-    }
-    if (app.status === 'rejected' || app.final_selection_status === 'rejected') {
-      return { label: 'Not Selected', color: 'bg-red-100 text-red-800 border-red-300' };
-    }
-    const stage4 = journey?.stages.find(s => s.id === 'selection_result');
-    if (stage4 && stage4.state === 'in_progress') {
-      return { label: 'Result Pending', color: 'bg-amber-100 text-amber-900 border-amber-300' };
-    }
-    const stage3 = journey?.stages.find(s => s.id === 'interview_process');
-    if (stage3 && stage3.state === 'in_progress') {
-      return { label: 'Interview Scheduled', color: 'bg-blue-100 text-blue-900 border-blue-300' };
-    }
-    return { label: journey?.overallStatusLabel || 'Active', color: 'bg-slate-100 text-slate-800 border-slate-300' };
-  };
-
   // Compact Smart Stage Details Helper (Resolves Lifecycle Mapping & Contradictions)
   const getCompactStageDetails = (stage: RecruitmentStageInfo, journey: ApplicationRecruitmentJourney) => {
     const isCompleted = stage.state === 'completed';
@@ -397,7 +380,9 @@ export default function CandidateDashboard() {
       switch (stage.id) {
         case 'application_submitted': statusText = 'Form Incomplete !'; break;
         case 'application_payment': statusText = 'Payment Required !'; break;
-        case 'interview_process': statusText = 'Slot Required !'; break;
+        case 'interview_process':
+          statusText = stage.statusBadge === 'Info Requested' ? 'Info Requested !' : 'Slot Required !';
+          break;
         case 'document_verification': statusText = 'Upload Pending !'; break;
         case 'provisional_call_letter': statusText = 'Sign Pending !'; break;
         case 'onboarding_process': statusText = 'Fee Pending !'; break;
@@ -410,12 +395,13 @@ export default function CandidateDashboard() {
         case 'interview_process':
           if (activeBooking) {
             statusText = 'Scheduled';
+          } else if (stage.statusBadge && stage.statusBadge !== 'Slot Required') {
+            statusText = stage.statusBadge;
           } else {
             statusText = 'Slot Required !';
             statusTone = 'action';
           }
           break;
-        case 'selection_result': statusText = 'Awaiting'; break;
         case 'document_verification': statusText = 'Under Review'; break;
         case 'provisional_call_letter': statusText = 'Awaiting Issue'; break;
         case 'training': statusText = 'In Training'; break;
@@ -445,29 +431,6 @@ export default function CandidateDashboard() {
       displayTitle,
       orderStr: String(stage.order).padStart(2, '0'),
       isSatisfied: isCompleted || isNotApplicable,
-    };
-  };
-
-  const getCardStageFooter = (app: RmsApplicationWithDetails, journey?: ApplicationRecruitmentJourney) => {
-    if (app.status === 'draft') {
-      return {
-        left: 'Draft / Incomplete Application',
-        right: 'Resume Application →',
-        isDraft: true,
-      };
-    }
-    const curStage = journey?.stages.find(s => s.id === journey.currentStageId) || journey?.stages[0];
-    const order = curStage?.order || 1;
-    const title = curStage?.title || 'Application';
-    let stateNote = '';
-    if (curStage?.state === 'in_progress') stateNote = ' (In Progress)';
-    else if (curStage?.state === 'action_required') stateNote = ' (Action Required)';
-    else if (app.final_selection_status === 'wait_list' || app.status === 'wait_list') stateNote = ' (Waitlisted)';
-
-    return {
-      left: `Stage ${order} of 9 | ${title}${stateNote}`,
-      right: '>',
-      isDraft: false,
     };
   };
 
@@ -595,7 +558,7 @@ export default function CandidateDashboard() {
   }).sort((a, b) => {
     if (a.deadline && !b.deadline) return -1;
     if (!a.deadline && b.deadline) return 1;
-    return new Date(a.createdDate).getTime() - new Date(b.createdDate).getTime();
+    return new Date(a.createdDate || 0).getTime() - new Date(b.createdDate || 0).getTime();
   }).slice(0, 5);
 
   // Section 5: Recent Updates (Max 5 official recruitment events across all candidate applications)
@@ -1194,10 +1157,8 @@ export default function CandidateDashboard() {
               const j = journeysByAppId[app.id];
               const isSelectedCard = app.id === selectedAppId;
               const isDraft = app.status === 'draft';
-              const cardFooter = getCardStageFooter(app, j);
               const jobTitle = app.job_posting?.title || 'Job Application';
               const isTech = /technical|engineer|developer|specialist|manager/i.test(jobTitle);
-              const isExtension = /extension|coordinator|officer|sales/i.test(jobTitle);
 
               const completedStages = j?.stages.filter(s => s.state === 'completed' || s.state === 'not_applicable').length || 0;
               const progressPct = Math.round((completedStages / 9) * 100);
@@ -1321,7 +1282,78 @@ export default function CandidateDashboard() {
       {/* ─────────────────────────────────────────────────────────────────────────────
           SECTION 04: APPLICATION PROGRESS (Full Width)
          ───────────────────────────────────────────────────────────────────────────── */}
-      <div className="w-full">
+      <div className="w-full space-y-4">
+        {activeApp && (activeApp.screening_status === 'more_info_requested' || activeApp.screening_status === 'info_submitted' || (activeApp.effective_workflow_mode === 'hr_screening' && activeApp.status !== 'draft')) && (
+          <div
+            id="more-info"
+            className={`rounded-2xl border p-4 sm:p-5 shadow-2xs space-y-3 scroll-mt-6 ${
+              activeApp.screening_status === 'more_info_requested'
+                ? 'bg-amber-50/90 border-amber-300'
+                : activeApp.screening_status === 'rejected'
+                ? 'bg-rose-50/80 border-rose-200'
+                : activeApp.interview_invitation_status === 'sent'
+                ? 'bg-emerald-50/80 border-emerald-200'
+                : 'bg-slate-50 border-slate-200'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-3 flex-wrap">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <Info className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <h3 className="text-xs sm:text-sm font-bold text-slate-900">
+                    HR Screening &amp; Interview Invitation Status
+                  </h3>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    {activeApp.screening_status === 'more_info_requested'
+                      ? (activeApp.more_info_request_note || 'HR has requested additional information before shortlisting your application for interview.')
+                      : activeApp.screening_status === 'info_submitted'
+                      ? 'Clarification submitted. HR is reviewing your response before issuing the interview invitation.'
+                      : activeApp.screening_status === 'rejected'
+                      ? (activeApp.screening_remarks || 'Following HR screening, this application was not shortlisted.')
+                      : activeApp.interview_invitation_status === 'sent'
+                      ? `Official WhatsApp Interview Invitation active${activeApp.interview_invitation_expires_at ? ` until ${new Date(activeApp.interview_invitation_expires_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ''}.`
+                      : activeApp.interview_invitation_status === 'expired'
+                      ? 'Your 5-day interview invitation window has expired. Contact HR for re-invitation.'
+                      : activeApp.screening_status === 'shortlisted'
+                      ? 'Your application is shortlisted by HR. Official WhatsApp interview invitation delivery is in progress.'
+                      : 'Your application is under HR Application Screening. Interview booking unlocks after shortlisting and official WhatsApp invitation delivery.'}
+                  </p>
+                </div>
+              </div>
+              <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-white border border-slate-200 text-slate-700 shrink-0">
+                {(activeApp.screening_status || 'pending_review').replace(/_/g, ' ')}
+              </span>
+            </div>
+
+            {activeApp.screening_status === 'more_info_requested' && (
+              <div className="space-y-2 pt-2 border-t border-amber-200/80">
+                {moreInfoFeedback && (
+                  <p className={`text-xs font-semibold ${moreInfoFeedback.type === 'success' ? 'text-emerald-700' : 'text-rose-700'}`}>
+                    {moreInfoFeedback.text}
+                  </p>
+                )}
+                <textarea
+                  rows={2}
+                  value={moreInfoText}
+                  onChange={e => setMoreInfoText(e.target.value)}
+                  placeholder="Enter clarification or supporting details requested by HR..."
+                  className="w-full text-xs border border-amber-300 rounded-xl px-3 py-2 bg-white text-slate-900 focus:outline-none focus:border-amber-500"
+                />
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={moreInfoSubmitting}
+                    onClick={() => handleSubmitMoreInfo(activeApp.id)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{moreInfoSubmitting ? 'Submitting...' : 'Submit Response to HR'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
         {activeApp?.status === 'draft' ? (
             /* Dedicated Draft Application Notice */
             <div id="application-progress" className="bg-white rounded-2xl border-2 border-amber-300 p-5 sm:p-6 shadow-2xs space-y-4 scroll-mt-6">
@@ -1454,7 +1486,6 @@ export default function CandidateDashboard() {
                   const isSatisfied = details.isSatisfied;
                   const isInspected = stage.id === (curInspectedStage?.id || activeJourney.currentStageId);
                   const isCurrent = stage.id === activeJourney.currentStageId;
-                  const isLocked = stage.isLocked && !isSatisfied;
 
                   return (
                     <div

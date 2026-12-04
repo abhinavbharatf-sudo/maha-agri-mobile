@@ -2,14 +2,14 @@ import { useState, useEffect, useRef } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  LayoutDashboard, RefreshCw, Briefcase, User, FileText, Calendar, CreditCard,
+  LayoutDashboard, RefreshCw, User, FileText, Calendar, CreditCard,
   FolderOpen, Bell, Award,
-  LogOut, Menu, X, ChevronRight, ChevronDown, Sprout, Lock, Settings,
-  HelpCircle, MessageSquare, Headphones, CheckCircle2,
-  Phone, AlertTriangle, Send, Star, ExternalLink, Globe, Search, Users
+  LogOut, Menu, X, ChevronDown, Lock,
+  Headphones, CheckCircle2,
+  Send, Star, Search, Users
 } from 'lucide-react';
 import { useCandidateAuth } from '../lib/CandidateAuthContext';
-import { getMyApplications } from '../lib/api';
+import { getMyApplications, listMyNotifications } from '../lib/api';
 import OTPLoginModal from '../components/OTPLoginModal';
 
 interface NavItem {
@@ -69,12 +69,10 @@ export default function CandidateDashboardLayout() {
   const [feedbackRating, setFeedbackRating] = useState(5);
   const [feedbackText, setFeedbackText] = useState('');
 
-  // Bilingual display state
-  const [currentLang, setCurrentLang] = useState<'mr' | 'en'>('en');
-
-  // Application count for sidebar badge
-  const [appCount, setAppCount] = useState<number>(0);
+  // Application count & unread notifications for sidebar badge
+  const [, setAppCount] = useState<number>(0);
   const [candidateApps, setCandidateApps] = useState<any[]>([]);
+  const [unreadNotifCount, setUnreadNotifCount] = useState<number>(0);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const searchRef = useRef<HTMLDivElement>(null);
@@ -111,8 +109,11 @@ export default function CandidateDashboardLayout() {
           setCandidateApps(res.data);
         }
       }).catch(() => {});
+      listMyNotifications(20).then(res => {
+        setUnreadNotifCount((res.data ?? []).filter(n => !n.is_read).length);
+      }).catch(() => {});
     }
-  }, [profile?.id]);
+  }, [profile?.id, location.pathname]);
 
   if (loading) {
     return (
@@ -186,7 +187,7 @@ export default function CandidateDashboardLayout() {
     { path: '/candidate/payments',       label: 'Payments',              icon: CreditCard },
     { path: '/candidate/documents',      label: 'Documents',             icon: FolderOpen },
     { path: '/candidate/letters',        label: 'Letters & Certificates',icon: Award },
-    { path: '/candidate/notifications',  label: 'Notifications',         icon: Bell, showNotifBadge: true },
+    { path: '/candidate/notifications',  label: 'Notifications',         icon: Bell, showNotifBadge: unreadNotifCount > 0 },
     { path: '#support',                  label: 'Support / Grievance',   icon: Headphones, isAction: 'support' },
     { path: '#feedback',                 label: 'Feedback',              icon: Star, isAction: 'feedback' },
   ];

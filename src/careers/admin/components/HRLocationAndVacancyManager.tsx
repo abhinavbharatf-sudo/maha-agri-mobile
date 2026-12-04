@@ -1,10 +1,10 @@
 import React, { useState, useMemo } from 'react';
 import {
   MapPin, Building2, Globe, Compass, Layers, Calculator,
-  Sliders, ChevronDown, ChevronRight, CheckSquare, Square,
-  CheckCircle2, AlertCircle, Eye, EyeOff, Search, Lock,
-  RefreshCw, Check, Sparkles, Filter, Users, X, MinusCircle,
-  HelpCircle, ChevronUp, AlertTriangle,
+  Sliders, ChevronDown, ChevronRight,
+  CheckCircle2, AlertCircle, Eye, Search, Lock,
+  RefreshCw, Sparkles, X, MinusCircle,
+  ChevronUp, AlertTriangle,
 } from 'lucide-react';
 import type {
   RmsJobPosting, JobLocationType, VacancyAllocationsConfig, VacancyLevel, PostingLevel, JobLocationQuestion, CityLocationAllocation,
@@ -608,12 +608,6 @@ export default function HRLocationAndVacancyManager({
         multiple_locations_config: updated,
       },
     }));
-  };
-
-  // ── Handler: Vacancy Level Change (Taluka vs District) ─────────────────────
-  const handleVacancyLevelChange = (newLevel: VacancyLevel) => {
-    const newPostingLevel: PostingLevel = newLevel === 'district' ? 'District-wise' : 'Taluka-wise';
-    handlePostingLevelChange(newPostingLevel);
   };
 
   // ── Handler: Vacancy Per-District Default Change ───────────────────────────

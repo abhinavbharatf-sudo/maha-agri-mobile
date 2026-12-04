@@ -258,13 +258,6 @@ export const SALARY_PACKAGE_OPTIONS = [
   'Other',
 ] as const;
 
-// Types that don't use a slash-separated unit (no amount prefix needed when amount is absent)
-const SALARY_TYPE_LABEL_ONLY = new Set([
-  'Negotiable', 'As Per Organization Norms', 'As Per Government Rules',
-  'Performance Based', 'Commission Based', 'Incentive Based',
-  'Stipend', 'Volunteer (No Honorarium)', 'Fixed Amount',
-]);
-
 // Convert a salary_type like "Per Month" to a short unit "/ Month"
 function salaryUnit(salaryType: string | null): string {
   if (!salaryType) return '';

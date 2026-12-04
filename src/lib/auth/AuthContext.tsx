@@ -187,7 +187,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           if (mounted) setLoading(false);
         });
       } else {
-        const restored = checkFallbackSession();
+        checkFallbackSession();
         if (mounted) setLoading(false);
       }
     }).catch((err) => {

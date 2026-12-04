@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { CheckCircle, ArrowRight, Bell, FileText, IndianRupee, Clock, CreditCard } from 'lucide-react';
+import { CheckCircle, ArrowRight, Bell, FileText, IndianRupee, Clock, CreditCard, Info } from 'lucide-react';
 import { getApplication } from '../lib/api';
+import { isInterviewBookingUnlockedForApplication } from '../lib/recruitmentLifecycle';
 import type { RmsApplicationWithDetails } from '../lib/types';
 
 export default function ApplicationSuccess() {
@@ -13,15 +14,37 @@ export default function ApplicationSuccess() {
     if (applicationId) getApplication(applicationId).then(r => setApp(r.data));
   }, [applicationId]);
 
+  const paidOrSubmittedStatuses = new Set([
+    'submitted',
+    'payment_successful',
+    'under_review',
+    'interview_slot_pending',
+    'interview_scheduled',
+    'interview_completed',
+    'documents_pending',
+    'documents_verified',
+    'selected',
+    'wait_list',
+    'appointment_issued',
+    'onboarding_pending',
+    'completed',
+  ]);
+
   const isPaymentPending =
     app?.status === 'payment_pending' ||
     Boolean(
       app?.job_posting?.application_fee_amount &&
         Number(app.job_posting.application_fee_amount) > 0 &&
-        app?.status !== 'submitted'
+        (!app?.status || !paidOrSubmittedStatuses.has(app.status))
     );
 
   const feeAmount = Number(app?.job_posting?.application_fee_amount ?? 0);
+  const bookingGate = app
+    ? isInterviewBookingUnlockedForApplication(app, app.job_posting, 'hr_screening')
+    : null;
+  const canBookInterviewDirectly = Boolean(
+    !isPaymentPending && app && bookingGate?.unlocked
+  );
 
   return (
     <div className="min-h-screen bg-primary-50/60 flex items-center justify-center p-4">
@@ -100,6 +123,12 @@ export default function ApplicationSuccess() {
             </>
           ) : (
             <>
+              {bookingGate?.mode === 'hr_screening' && !bookingGate.unlocked && (
+                <div className="flex items-start gap-3 p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 text-left">
+                  <Info className="w-4 h-4 shrink-0 text-amber-700 mt-0.5" />
+                  <span>{bookingGate.reason}</span>
+                </div>
+              )}
               <div className="flex items-center gap-3 p-3 bg-blue-50 rounded-lg text-sm text-blue-700">
                 <Bell className="w-4 h-4 shrink-0" />
                 You will receive WhatsApp and email notifications at every stage.
@@ -120,7 +149,7 @@ export default function ApplicationSuccess() {
             >
               <CreditCard className="w-4 h-4" /> Pay Application Fee (₹{feeAmount.toLocaleString('en-IN')}) <ArrowRight className="w-4 h-4" />
             </Link>
-          ) : app && Number(app.job_posting?.application_fee_amount ?? 0) === 0 ? (
+          ) : canBookInterviewDirectly ? (
             <Link
               to="/candidate/interviews"
               className="flex-1 flex items-center justify-center gap-2 py-3 bg-emerald-700 text-white font-bold rounded-xl hover:bg-emerald-800 transition-colors shadow-sm"

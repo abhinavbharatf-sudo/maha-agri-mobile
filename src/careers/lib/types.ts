@@ -38,6 +38,15 @@ export type DocumentStatus = 'pending' | 'uploaded' | 'verified' | 'rejected' | 
 export type AttendanceStatus = 'registered' | 'present' | 'absent';
 export type TrainingStatus = 'pending' | 'in_progress' | 'completed' | 'absent';
 export type NotificationChannel = 'whatsapp' | 'email' | 'inapp';
+export type InterviewWorkflowMode = 'direct_interview' | 'hr_screening';
+export type ScreeningStatus =
+  | 'not_required'
+  | 'pending_review'
+  | 'shortlisted'
+  | 'more_info_requested'
+  | 'info_submitted'
+  | 'rejected';
+export type InterviewInvitationStatus = 'not_sent' | 'queued' | 'sent' | 'accepted_booked' | 'expired' | 'revoked';
 
 // ===== Candidate Profile =====
 export interface RmsCandidateProfile {
@@ -288,6 +297,7 @@ export interface RmsJobPosting {
   status: JobStatus;
   // HR-configurable extended fields
   total_vacancies: number | null;
+  vacancies_count?: number | null;
   vacancies_per_district: number | null;
   vacancies_per_taluka: number | null;
   min_age: number | null;
@@ -336,6 +346,9 @@ export interface RmsJobPosting {
   interview_booking_enabled?: boolean | null;
   interview_status?: PositionInterviewStatus | null;
   interview_status_reason?: string | null;
+  interview_workflow_mode?: InterviewWorkflowMode | null;
+  mode_updated_at?: string | null;
+  mode_updated_by?: string | null;
   created_by: string | null;
   created_at: string;
   updated_at: string;
@@ -471,6 +484,7 @@ export interface RmsApplication {
   application_data: Record<string, unknown>;
   preferred_district: string | null;
   preferred_location: string | null;
+  preferred_taluka?: string | null;
   assigned_hr_id: string | null;
   submitted_at: string | null;
   last_status_change_at: string;
@@ -482,10 +496,78 @@ export interface RmsApplication {
   is_trashed?: boolean;
   trashed_at?: string | null;
   trashed_by?: string | null;
-  final_selection_status?: 'pending' | 'selected' | 'rejected' | 'on_hold' | null;
+  final_selection_status?: 'pending' | 'selected' | 'wait_list' | 'waitlisted' | 'rejected' | 'on_hold' | null;
   final_selection_by?: string | null;
   final_selection_at?: string | null;
   final_selection_remarks?: string | null;
+  workflow_mode_at_submission?: InterviewWorkflowMode | null;
+  effective_workflow_mode?: InterviewWorkflowMode | null;
+  screening_status?: ScreeningStatus | null;
+  screening_remarks?: string | null;
+  screened_by?: string | null;
+  screened_at?: string | null;
+  more_info_request_note?: string | null;
+  more_info_response_note?: string | null;
+  more_info_submitted_at?: string | null;
+  interview_invitation_status?: InterviewInvitationStatus | null;
+  interview_invited_at?: string | null;
+  interview_invited_by?: string | null;
+  interview_invitation_delivered_at?: string | null;
+  interview_invitation_expires_at?: string | null;
+}
+
+export interface RmsJobRecruitmentModeAudit {
+  id: string;
+  job_posting_id: string;
+  changed_by?: string | null;
+  changed_at: string;
+  old_mode: InterviewWorkflowMode;
+  new_mode: InterviewWorkflowMode;
+  apply_scope: 'new_only' | 'new_and_eligible_unprocessed';
+  reason?: string | null;
+  affected_count: number;
+}
+
+export type ScreeningLogAction =
+  | 'shortlist'
+  | 'reject'
+  | 'request_more_info'
+  | 'info_submitted'
+  | 'invite_queued'
+  | 'invite_delivered'
+  | 'invite_failed'
+  | 'mode_switch'
+  | 'internal_remark';
+
+export interface RmsApplicationScreeningLog {
+  id: string;
+  application_id: string;
+  actor_id?: string | null;
+  actor_role?: string | null;
+  action: ScreeningLogAction;
+  remarks?: string | null;
+  metadata?: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface RmsInterviewInvitation {
+  id: string;
+  application_id: string;
+  job_posting_id: string;
+  candidate_id: string;
+  invite_token: string;
+  invited_by?: string | null;
+  status: 'queued' | 'delivered' | 'accepted_booked' | 'expired' | 'revoked' | 'failed';
+  whatsapp_message_id?: string | null;
+  delivery_error?: string | null;
+  queued_at: string;
+  delivered_at?: string | null;
+  expires_at?: string | null;
+  accepted_at?: string | null;
+  revoked_at?: string | null;
+  revoke_reason?: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface RmsApplicationWithDetails extends RmsApplication {
@@ -528,10 +610,11 @@ export interface RmsInterviewSlot {
   slot_time: string;
   mode: InterviewMode;
   location_or_link: string | null;
+  venue?: string | null;
   panel_ids: string[];
   capacity: number;
   booked_count: number;
-  status: 'open' | 'full' | 'cancelled' | 'completed';
+  status: 'open' | 'available' | 'full' | 'cancelled' | 'completed' | 'blocked';
   created_by: string | null;
   created_at: string;
 }
@@ -566,7 +649,7 @@ export interface StaffUser {
   full_name: string;
   designation: string;
   department: string;
-  role_id: string;
+  role_id?: string | null;
   role_key: string;
   role_name: string;
   is_active: boolean;
@@ -683,6 +766,7 @@ export interface RmsInterviewBooking {
   interviewer_id?: string | null;
   google_meet_link?: string | null;
   reschedule_count: number;
+  is_reattempt?: boolean | null;
   no_show_recorded_at?: string | null;
   no_show_reattempt_approved: boolean;
   no_show_approved_by?: string | null;
@@ -690,6 +774,8 @@ export interface RmsInterviewBooking {
   booked_at: string;
   confirmation_sent_at: string | null;
   attendance_status: 'booked' | 'present' | 'absent' | 'rescheduled';
+  status?: string | null;
+  created_at?: string | null;
   interviewer?: RmsInterviewer | null;
 }
 
@@ -764,6 +850,7 @@ export interface RmsPaymentReceipt {
 export interface RmsTrainingBatch {
   id: string;
   campaign_id: string | null;
+  batch_code?: string | null;
   title: string;
   mode: 'online' | 'offline' | 'hybrid';
   start_date: string | null;
@@ -782,6 +869,7 @@ export interface RmsTrainingAllocation {
   id: string;
   application_id: string;
   training_batch_id: string;
+  batch_id?: string | null;
   allocated_by: string | null;
   allocated_at: string;
   completion_status: TrainingStatus;
@@ -807,7 +895,8 @@ export interface RmsAppointmentLetter {
   doc_hash?: string | null;
   otp_verified_at?: string | null;
   onboarding_payment_deadline_at?: string | null;
-  onboarding_payment_status: 'pending' | 'completed' | 'expired';
+  onboarding_payment_amount?: number | null;
+  onboarding_payment_status: 'pending' | 'completed' | 'expired' | 'waived' | 'not_applicable';
   onboarding_payment_id?: string | null;
   issued_by: string | null;
   issued_at: string;
@@ -842,6 +931,7 @@ export interface RmsJobBadge {
   id: string;
   job_id: string;
   title: string;
+  label?: string | null;
   color: string;
   order: number;
   enabled: boolean;

@@ -21,14 +21,18 @@
 
 import { evaluateInterviewLifecycle } from './interviewLifecycle.ts';
 import type {
+  InterviewInvitationStatus,
+  InterviewWorkflowMode,
   RmsApplicationWithDetails,
   RmsPayment,
   RmsInterviewBooking,
   RmsCandidateDocument,
   RmsAppointmentLetter,
+  RmsJobPosting,
   RmsTrainingAllocation,
   RmsTrainingBatch,
   RmsInterviewSlot,
+  ScreeningStatus,
 } from './types';
 
 export type RecruitmentStageId =
@@ -86,6 +90,7 @@ export interface ApplicationRecruitmentJourney {
   jobTitle: string;
   currentStageId: RecruitmentStageId;
   currentStageOrder: number;
+  currentStageTitle: string;
   overallStatus: 'active' | 'completed' | 'rejected' | 'on_hold' | 'action_required';
   overallStatusLabel: string;
   stages: RecruitmentStageInfo[];
@@ -100,6 +105,168 @@ export interface ApplicationRecruitmentJourney {
   completedStagesCount: number;
   totalApplicableStagesCount: number;
   progressPercentage: number;
+  effectiveWorkflowMode: InterviewWorkflowMode;
+  canBookInterviewSlot: boolean;
+}
+
+export interface InterviewBookingGateResult {
+  unlocked: boolean;
+  mode: InterviewWorkflowMode;
+  reason?: string;
+  screeningStatus: ScreeningStatus;
+  invitationStatus: InterviewInvitationStatus;
+  isExpired: boolean;
+  expiresAt?: string | null;
+}
+
+/**
+ * Authoritative client-side booking gate evaluator mirroring PostgreSQL `rms_book_interview_slot`.
+ * Defaults to `hr_screening` (fail-closed) when explicit mode metadata is absent.
+ */
+export function isInterviewBookingUnlockedForApplication(
+  application: Partial<
+    Pick<
+      RmsApplicationWithDetails,
+      | 'status'
+      | 'effective_workflow_mode'
+      | 'screening_status'
+      | 'interview_invitation_status'
+      | 'interview_invitation_expires_at'
+    >
+  > & { job_posting?: Partial<RmsJobPosting> | null },
+  jobPosting?: Partial<RmsJobPosting> | null,
+  fallbackMode: InterviewWorkflowMode = 'hr_screening'
+): InterviewBookingGateResult {
+  const effectiveJob = jobPosting || application?.job_posting || null;
+  const rawMode = application?.effective_workflow_mode || effectiveJob?.interview_workflow_mode || fallbackMode;
+  const mode: InterviewWorkflowMode = rawMode === 'direct_interview' ? 'direct_interview' : 'hr_screening';
+
+  const screeningStatus: ScreeningStatus =
+    application?.screening_status || (mode === 'direct_interview' ? 'not_required' : 'pending_review');
+  const invitationStatus: InterviewInvitationStatus =
+    application?.interview_invitation_status || 'not_sent';
+  const expiresAt = application?.interview_invitation_expires_at || null;
+
+  const parsedExpiry = expiresAt ? Date.parse(expiresAt) : NaN;
+  const isExpired =
+    invitationStatus === 'expired' ||
+    (invitationStatus === 'sent' && Number.isFinite(parsedExpiry) && parsedExpiry <= Date.now());
+
+  if (application?.status === 'draft' || application?.status === 'rejected' || application?.status === 'withdrawn') {
+    return {
+      unlocked: false,
+      mode,
+      screeningStatus,
+      invitationStatus,
+      isExpired,
+      expiresAt,
+      reason: 'This application is not eligible for interview slot booking.',
+    };
+  }
+
+  if (screeningStatus === 'rejected') {
+    return {
+      unlocked: false,
+      mode,
+      screeningStatus,
+      invitationStatus,
+      isExpired,
+      expiresAt,
+      reason: 'Your application was not shortlisted during HR application screening.',
+    };
+  }
+
+  if (mode === 'direct_interview') {
+    return {
+      unlocked: true,
+      mode,
+      screeningStatus,
+      invitationStatus,
+      isExpired: false,
+      expiresAt,
+    };
+  }
+
+  // Mode B: hr_screening
+  if (screeningStatus === 'more_info_requested') {
+    return {
+      unlocked: false,
+      mode,
+      screeningStatus,
+      invitationStatus,
+      isExpired,
+      expiresAt,
+      reason: 'HR has requested additional information or clarification before shortlisting for interview.',
+    };
+  }
+
+  if (screeningStatus === 'info_submitted') {
+    return {
+      unlocked: false,
+      mode,
+      screeningStatus,
+      invitationStatus,
+      isExpired,
+      expiresAt,
+      reason: 'Your clarification has been submitted and is currently under HR screening review.',
+    };
+  }
+
+  if (screeningStatus !== 'shortlisted') {
+    return {
+      unlocked: false,
+      mode,
+      screeningStatus,
+      invitationStatus,
+      isExpired,
+      expiresAt,
+      reason: 'Your application is currently under HR Application Screening. Interview booking opens once HR shortlists your profile and sends an official WhatsApp invitation.',
+    };
+  }
+
+  if (invitationStatus === 'accepted_booked') {
+    return {
+      unlocked: true,
+      mode,
+      screeningStatus,
+      invitationStatus,
+      isExpired: false,
+      expiresAt,
+    };
+  }
+
+  if (invitationStatus === 'sent' && !isExpired) {
+    return {
+      unlocked: true,
+      mode,
+      screeningStatus,
+      invitationStatus,
+      isExpired: false,
+      expiresAt,
+    };
+  }
+
+  if (isExpired) {
+    return {
+      unlocked: false,
+      mode,
+      screeningStatus,
+      invitationStatus: 'expired',
+      isExpired: true,
+      expiresAt,
+      reason: 'Your 5-day interview invitation window has expired. Please contact HR for a re-invitation.',
+    };
+  }
+
+  return {
+    unlocked: false,
+    mode,
+    screeningStatus,
+    invitationStatus,
+    isExpired: false,
+    expiresAt,
+    reason: 'Your profile has been shortlisted! Interview slot booking will unlock as soon as your official WhatsApp Interview Invitation is delivered.',
+  };
 }
 
 /**
@@ -258,19 +425,41 @@ export function evaluateApplicationRecruitmentJourney(
   let stage3State: StageProgressState = 'pending';
   let stage3LockReason: string | undefined;
 
+  // Pre-interview screening uses `status = 'under_review'` while final_selection_status is still pending/null.
+  // Never misclassify pre-interview HR screening as post-interview Waitlisted / On Hold.
+  const hasExplicitWorkflowSignalPre = Boolean(
+    app.effective_workflow_mode ||
+    job?.interview_workflow_mode ||
+    (app.screening_status && app.screening_status !== 'not_required') ||
+    (app.interview_invitation_status && app.interview_invitation_status !== 'not_sent')
+  );
+  const preBookingGate = isInterviewBookingUnlockedForApplication(
+    app,
+    job,
+    hasExplicitWorkflowSignalPre ? 'hr_screening' : 'direct_interview'
+  );
+  const isInPreInterviewScreening =
+    preBookingGate.mode === 'hr_screening' &&
+    (!interviewBooking || (interviewBooking.attendance_status || '').toLowerCase() === 'rescheduled' || (interviewBooking.attendance_status || '').toLowerCase() === 'cancelled') &&
+    (!app.final_selection_status || app.final_selection_status === 'pending') &&
+    ['pending_review', 'more_info_requested', 'info_submitted', 'shortlisted'].includes(preBookingGate.screeningStatus || '') &&
+    !['interview_completed', 'selected', 'wait_list'].includes(app.status);
+
   const isFinalSelected = app.final_selection_status === 'selected' || app.status === 'selected';
   const isFinalRejected = app.final_selection_status === 'rejected' || app.status === 'rejected';
 
   // Distinct derivation of Waitlisted vs On Hold with legacy compatibility
   const isFinalWaitlisted =
-    app.final_selection_status === 'wait_list' ||
-    app.final_selection_status === 'waitlisted' ||
-    app.status === 'wait_list' ||
-    ((app.final_selection_status === 'on_hold' || app.status === 'under_review') &&
-      Boolean((app as any).final_selection_remarks) &&
-      (app as any).final_selection_remarks.includes('[Waitlisted]'));
+    !isInPreInterviewScreening &&
+    (app.final_selection_status === 'wait_list' ||
+      app.final_selection_status === 'waitlisted' ||
+      app.status === 'wait_list' ||
+      ((app.final_selection_status === 'on_hold' || app.status === 'under_review') &&
+        Boolean((app as any).final_selection_remarks) &&
+        (app as any).final_selection_remarks.includes('[Waitlisted]')));
 
   const isFinalOnHold =
+    !isInPreInterviewScreening &&
     !isFinalWaitlisted &&
     (app.final_selection_status === 'on_hold' || app.status === 'under_review');
 
@@ -306,19 +495,38 @@ export function evaluateApplicationRecruitmentJourney(
     });
   }
 
+  const hasExplicitWorkflowSignal = Boolean(
+    app.effective_workflow_mode ||
+    job?.interview_workflow_mode ||
+    (app.screening_status && app.screening_status !== 'not_required') ||
+    (app.interview_invitation_status && app.interview_invitation_status !== 'not_sent')
+  );
+  const bookingGate = isInterviewBookingUnlockedForApplication(
+    app,
+    job,
+    hasExplicitWorkflowSignal ? 'hr_screening' : 'direct_interview'
+  );
+
+  const isScreeningRejected = bookingGate.screeningStatus === 'rejected';
   const isInterviewAttendedAndEvaluated = (isPresent && (intvResult?.isCompleted || Boolean((interviewBooking as any)?.evaluation))) ||
-    app.status === 'interview_completed' || isFinalSelected || isFinalRejected || isFinalOnHold;
+    app.status === 'interview_completed' || isFinalSelected || (isFinalRejected && !isScreeningRejected) || isFinalOnHold;
 
   if (!isStage2Satisfied) {
     stage3State = 'locked';
     stage3LockReason = PREREQUISITE_LOCK_MESSAGES.interview_process;
+  } else if (isScreeningRejected) {
+    stage3State = 'rejected';
   } else if (isInterviewAttendedAndEvaluated) {
     // 1. Interview attended and evaluation recorded -> Stage 3 is completed!
     // Note: Stage 3 completion does NOT equal selection (Selection is Stage 4)
     stage3State = 'completed';
   } else if (!interviewBooking || attendance === 'rescheduled' || attendance === 'cancelled') {
-    // 2. No confirmed booking -> Interview Booking Open
-    stage3State = 'action_required';
+    if (bookingGate.mode === 'hr_screening' && !bookingGate.unlocked) {
+      stage3State = bookingGate.screeningStatus === 'more_info_requested' ? 'action_required' : 'in_progress';
+    } else {
+      // 2. Booking unlocked & no active booking -> Interview Booking Open
+      stage3State = 'action_required';
+    }
   } else if (isAbsent) {
     stage3State = 'action_required';
   } else if (isPresent || intvResult?.isPresentAwaiting) {
@@ -331,31 +539,73 @@ export function evaluateApplicationRecruitmentJourney(
 
   const stage3IsLocked = stage3State === 'locked';
 
-  // Harmonized Stage 3 status badge and description
+  // Harmonized Stage 3 status badge, description, and GAP-05-compliant CTA
   let stage3StatusBadge = 'Slot Required';
   let stage3Description = 'Interview slot booking is open. Please choose an available date and time.';
+  let stage3ActionUrl: string | undefined;
+  let stage3ActionLabel: string | undefined;
 
   if (stage3IsLocked) {
     stage3StatusBadge = 'Locked';
     stage3Description = PREREQUISITE_LOCK_MESSAGES.interview_process;
+  } else if (stage3State === 'rejected') {
+    stage3StatusBadge = 'Not Shortlisted';
+    stage3Description = app.screening_remarks
+      ? `Following HR screening review, this application was not shortlisted: ${app.screening_remarks}`
+      : 'Following HR screening review, your application was not shortlisted for the interview stage.';
   } else if (isInterviewAttendedAndEvaluated) {
     stage3StatusBadge = 'Completed';
     stage3Description = 'Interview conducted and panel evaluation submitted.';
+    stage3ActionUrl = interviewBooking ? '/candidate/interviews' : undefined;
+    stage3ActionLabel = interviewBooking ? 'View Interview Details' : undefined;
   } else if (!interviewBooking || attendance === 'rescheduled' || attendance === 'cancelled') {
-    stage3StatusBadge = 'Booking Open';
-    stage3Description = 'Interview slot booking is open. Please choose an available date and time.';
+    if (bookingGate.mode === 'hr_screening' && !bookingGate.unlocked) {
+      if (bookingGate.screeningStatus === 'more_info_requested') {
+        stage3StatusBadge = 'Info Requested';
+        stage3Description = app.more_info_request_note
+          ? `HR requested additional information: ${app.more_info_request_note}`
+          : 'HR has requested additional information before shortlisting your application for interview.';
+        stage3ActionUrl = '/candidate/dashboard#more-info';
+        stage3ActionLabel = 'Respond to HR Request';
+      } else if (bookingGate.screeningStatus === 'info_submitted') {
+        stage3StatusBadge = 'Clarification Submitted';
+        stage3Description = 'Your response to HR has been submitted and is currently under screening review.';
+      } else if (bookingGate.screeningStatus === 'shortlisted' && (bookingGate.isExpired || bookingGate.invitationStatus === 'expired')) {
+        stage3StatusBadge = 'Invitation Expired';
+        stage3Description = bookingGate.reason || 'Your 5-day interview invitation window has expired. Please contact HR for a re-invitation.';
+      } else if (bookingGate.screeningStatus === 'shortlisted') {
+        stage3StatusBadge = 'Shortlisted';
+        stage3Description = bookingGate.reason || 'Shortlisted by HR. Your official WhatsApp interview invitation is being prepared.';
+      } else {
+        stage3StatusBadge = 'Under HR Screening';
+        stage3Description = bookingGate.reason || 'Your application is currently under HR Application Screening. Interview booking unlocks after HR shortlisting and invitation delivery.';
+      }
+    } else {
+      stage3StatusBadge = 'Booking Open';
+      stage3Description = 'Interview slot booking is open. Please choose an available date and time.';
+      stage3ActionUrl = '/candidate/interviews';
+      stage3ActionLabel = 'Book Interview Slot';
+    }
   } else if (isAbsent) {
     stage3StatusBadge = 'No-Show';
     stage3Description = 'Recorded as absent for scheduled interview. You may submit an appeal or reschedule request.';
+    stage3ActionUrl = '/candidate/interviews';
+    stage3ActionLabel = 'Appeal No-Show';
   } else if (isPresent || intvResult?.isPresentAwaiting) {
     stage3StatusBadge = 'Review in Progress';
     stage3Description = 'Interview attended. Panel evaluation is currently being recorded.';
+    stage3ActionUrl = '/candidate/interviews';
+    stage3ActionLabel = 'View Interview Details';
   } else if (isSlotPast) {
     stage3StatusBadge = 'Attendance Pending';
     stage3Description = `Scheduled interview on ${formatRecruitmentDate(slotDate)} has concluded. Attendance verification is in progress.`;
+    stage3ActionUrl = '/candidate/interviews';
+    stage3ActionLabel = 'View Interview Details';
   } else {
     stage3StatusBadge = 'Scheduled';
     stage3Description = `Interview scheduled for ${formatRecruitmentDate(slotDate)} at ${formatRecruitmentTime12h(slotTime)} IST (${formatRecruitmentMode(interviewBooking?.slot?.mode)}).`;
+    stage3ActionUrl = '/candidate/interviews';
+    stage3ActionLabel = 'View Interview Details';
   }
 
   const stage3: RecruitmentStageInfo = {
@@ -369,10 +619,8 @@ export function evaluateApplicationRecruitmentJourney(
     isLocked: stage3IsLocked,
     lockReason: stage3LockReason,
     prerequisiteId: 'application_payment',
-    actionUrl: stage3State === 'action_required' ? '/candidate/interviews' : (interviewBooking ? '/candidate/interviews' : undefined),
-    actionLabel: stage3State === 'action_required'
-      ? (!interviewBooking || attendance === 'rescheduled' ? 'Book Interview Slot' : 'Appeal No-Show')
-      : 'View Interview Details',
+    actionUrl: stage3ActionUrl,
+    actionLabel: stage3ActionLabel,
     relevantDate: slotDate || undefined,
   };
 
@@ -382,7 +630,10 @@ export function evaluateApplicationRecruitmentJourney(
   let stage4State: StageProgressState = 'pending';
   let stage4LockReason: string | undefined;
 
-  if (stage3State !== 'completed') {
+  if (stage3State === 'rejected') {
+    stage4State = 'locked';
+    stage4LockReason = 'Application was not shortlisted during HR application screening.';
+  } else if (stage3State !== 'completed') {
     stage4State = 'locked';
     stage4LockReason = PREREQUISITE_LOCK_MESSAGES.selection_result;
   } else if (isFinalSelected) {
@@ -436,7 +687,7 @@ export function evaluateApplicationRecruitmentJourney(
     relevantDate: (app as any).final_selection_at || undefined,
   };
 
-  const isTerminalFailure = stage4State === 'rejected';
+  const isTerminalFailure = stage3State === 'rejected' || stage4State === 'rejected';
 
   // ─────────────────────────────────────────────────────────────────────────────
   // STAGE 5: Document Verification
@@ -787,7 +1038,7 @@ export function evaluateApplicationRecruitmentJourney(
 
   if (isTerminalFailure) {
     overallStatus = 'rejected';
-    overallStatusLabel = 'Application Closed (Not Selected)';
+    overallStatusLabel = stage3State === 'rejected' ? 'Application Closed (Not Shortlisted)' : 'Application Closed (Not Selected)';
   } else if (stage9.state === 'completed' && stage9.statusBadge === 'Joined') {
     overallStatus = 'completed';
     overallStatusLabel = 'Recruitment Process Completed (Joined)';
@@ -810,6 +1061,7 @@ export function evaluateApplicationRecruitmentJourney(
     jobTitle: job?.title || 'Job Position',
     currentStageId: currentStage.id,
     currentStageOrder: currentStage.order,
+    currentStageTitle: currentStage.title,
     overallStatus,
     overallStatusLabel,
     stages: allStages,
@@ -817,6 +1069,8 @@ export function evaluateApplicationRecruitmentJourney(
     completedStagesCount: completedStages.length,
     totalApplicableStagesCount: totalStagesCount,
     progressPercentage,
+    effectiveWorkflowMode: bookingGate.mode,
+    canBookInterviewSlot: isStage2Satisfied && bookingGate.unlocked,
   };
 }
 
