@@ -43,6 +43,10 @@ import {
   resolveConfiguredInterviewDuration,
   formatChipDate,
 } from '../lib/interviewLifecycle';
+import {
+  filterEligibleInterviewSlotsForApplication,
+  getEarliestEligibleInterviewDateIST,
+} from '../lib/interviewBookingEligibility';
 import type {
   RmsInterviewBooking,
   RmsInterviewSlot,
@@ -223,8 +227,15 @@ export default function InterviewSchedule() {
         await Promise.all(
           eligibleApps.map(async app => {
             if (app.job_posting_id) {
-              const { data: openSlots } = await listAvailableSlots(app.job_posting_id);
-              slotsMap[app.id] = openSlots ?? [];
+              const res = await listAvailableSlots(app.job_posting_id, {
+                applicationId: app.id,
+                submittedAt: app.submitted_at,
+              });
+              const submissionRef = (res as any).submissionDateIST || app.submitted_at;
+              slotsMap[app.id] = filterEligibleInterviewSlotsForApplication(res.data ?? [], {
+                submittedAt: submissionRef,
+                jobPostingId: app.job_posting_id,
+              });
             }
           })
         );
@@ -291,14 +302,19 @@ export default function InterviewSchedule() {
 
     if (jobId) {
       try {
-        const { data } = await listAvailableSlots(jobId);
+        const appSubmittedAt = matchedApp?.submitted_at || booking.application?.submitted_at || null;
+        const res = await listAvailableSlots(jobId, {
+          applicationId: booking.application_id,
+          submittedAt: appSubmittedAt,
+        });
+        const submissionRef = (res as any).submissionDateIST || appSubmittedAt;
 
-        // Strict Position-Specific and IST Future Validation:
-        // 1. Must not be the current booked slot
-        // 2. Must not be expired in IST (past date or passed time on today)
-        // 3. Must belong strictly to the applied position (or pooled slot with job_posting_id === null)
-        // 4. Must be open and have remaining capacity
-        const validSlots = (data ?? []).filter(s => {
+        // Strict Position-Specific, IST Future, and Next-Day-After-Submission Validation
+        const validSlots = filterEligibleInterviewSlotsForApplication(res.data ?? [], {
+          submittedAt: submissionRef,
+          excludeSlotId: booking.slot_id,
+          jobPostingId: jobId,
+        }).filter(s => {
           if (s.id === booking.slot_id) return false;
           if (isSlotExpiredIST(s.slot_date, s.slot_time)) return false;
           if (s.job_posting_id && s.job_posting_id !== jobId) return false;
@@ -364,8 +380,17 @@ export default function InterviewSchedule() {
 
     if (jobId) {
       try {
-        const { data: freshSlots } = await listAvailableSlots(jobId);
-        const slotStillValid = (freshSlots ?? []).find(
+        const appSubmittedAt = matchedApp?.submitted_at || rescheduleBooking.application?.submitted_at || null;
+        const freshRes = await listAvailableSlots(jobId, {
+          applicationId: rescheduleBooking.application_id,
+          submittedAt: appSubmittedAt,
+        });
+        const submissionRef = (freshRes as any).submissionDateIST || appSubmittedAt;
+        const validFreshSlots = filterEligibleInterviewSlotsForApplication(freshRes.data ?? [], {
+          submittedAt: submissionRef,
+          jobPostingId: jobId,
+        });
+        const slotStillValid = validFreshSlots.find(
           s => s.id === selectedRescheduleSlotId && s.status === 'open' && s.booked_count < s.capacity
         );
         if (!slotStillValid) {
@@ -1129,8 +1154,8 @@ export default function InterviewSchedule() {
                 </div>
 
                 {slots.length === 0 ? (
-                  <p className="text-xs text-slate-500 py-3 text-center bg-slate-50 rounded-xl">
-                    No open interview slots are currently available for this position. Please check again shortly.
+                  <p className="text-xs text-slate-500 py-3 px-4 text-center bg-slate-50 rounded-xl">
+                    No eligible open interview slots are currently available. Interviews can be booked from the calendar day after your application submission date, subject to availability.
                   </p>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 pt-1">
@@ -1203,7 +1228,14 @@ export default function InterviewSchedule() {
         // Slots filtered strictly for selected date
         const slotsForDate = availableRescheduleSlots.filter(s => s.slot_date === selectedRescheduleDate);
         const selectedSlotObj = availableRescheduleSlots.find(s => s.id === selectedRescheduleSlotId);
-        const { dateStr: todayStr } = getCurrentISTDateAndMinutes();
+        const { dateStr: istTodayStr } = getCurrentISTDateAndMinutes();
+        const rescheduleAppSubmittedAt =
+          applications.find(a => a.id === rescheduleBooking.application_id)?.submitted_at ||
+          rescheduleBooking.application?.submitted_at ||
+          null;
+        const earliestEligibleStr = getEarliestEligibleInterviewDateIST(rescheduleAppSubmittedAt);
+        const todayStr =
+          earliestEligibleStr && earliestEligibleStr > istTodayStr ? earliestEligibleStr : istTodayStr;
 
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
@@ -1307,7 +1339,7 @@ export default function InterviewSchedule() {
                     </div>
                   ) : (
                     <div className="space-y-2">
-                      {/* Date Input with min=today */}
+                      {/* Date Input with min=todayStr (enforcing >= earliest eligible IST date) */}
                       <input
                         type="date"
                         min={todayStr}

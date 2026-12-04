@@ -782,7 +782,7 @@ export default function CandidateApplyWizard({ jobId: propJobId }: CandidateAppl
           <Step4Confirmation
             applicationNumber={state.submittedAppNumber || existingApp?.application_number || ''}
             applicationId={state.submittedAppId || existingApp?.id || ''}
-            submittedAt={state.submittedAt || existingApp?.created_at || null}
+            submittedAt={state.submittedAt || existingApp?.submitted_at || null}
             status={state.submittedStatus || existingApp?.status || (Number(job.application_fee_amount ?? 0) > 0 ? 'payment_pending' : 'submitted')}
             applicationFeeAmount={Number(job.application_fee_amount ?? 0)}
             job={job}

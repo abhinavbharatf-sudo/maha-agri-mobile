@@ -40,6 +40,14 @@ import CRMDashboard from './crm/pages/CRMDashboard';
 import LeadList from './crm/pages/LeadList';
 import LeadDetail from './crm/pages/LeadDetail';
 
+// Exclusive District Business Partner (EDBP) Module Imports
+import PartnerInfoPage from './edbp/pages/PartnerInfoPage';
+import PartnerAuthPage from './edbp/pages/PartnerAuthPage';
+import PartnerProfilePage from './edbp/pages/PartnerProfilePage';
+import PartnerApplicationForm from './edbp/pages/PartnerApplicationForm';
+import PartnerApplicantDashboard from './edbp/pages/PartnerApplicantDashboard';
+import PartnerAdminManagement from './edbp/pages/PartnerAdminManagement';
+
 class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean; error: Error | null }> {
   constructor(props: { children: ReactNode }) {
     super(props);
@@ -98,6 +106,17 @@ function App() {
         <Route path="/downloads"    element={withLayout(<Downloads />)} />
         <Route path="/transparency" element={withLayout(<Transparency />)} />
         <Route path="/contact"      element={withLayout(<Contact />)} />
+
+        {/* Exclusive District Business Partner (EDBP) Public & Applicant Routes */}
+        <Route path="/district-partner/info" element={withLayout(<PartnerInfoPage />)} />
+        <Route path="/district-partner/auth" element={<PartnerAuthPage />} />
+        <Route path="/district-partner/profile" element={<PartnerProfilePage />} />
+        <Route path="/district-partner/apply" element={<PartnerApplicationForm />} />
+        <Route path="/district-partner/dashboard" element={<PartnerApplicantDashboard />} />
+
+        {/* Exclusive District Business Partner Admin Management Route */}
+        <Route path="/admin/district-partners" element={<RequireAdminRole><PartnerAdminManagement /></RequireAdminRole>} />
+        <Route path="/maha-agri/district-partners" element={<RequireAdminRole><PartnerAdminManagement /></RequireAdminRole>} />
 
         {/* Careers & RMS Module Routes */}
         {CareerRoutes()}

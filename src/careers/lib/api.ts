@@ -8,6 +8,12 @@ import { sendInterviewConfirmedTemplate } from '../../services/whatsappService';
 import { syncProfileToLead } from '../../crm/lib/api';
 import { isDummyOtpMode } from './dummyOtp';
 import { broadcastJobUpdate } from './jobEvents';
+import {
+  buildAutoSlugBase,
+  buildDuplicateSlugBase,
+  executeWithUniqueSlugRetry,
+  slugifySlugSegment,
+} from './jobSlug';
 import type {
   RmsCandidateProfile,
   RmsCampaign,
@@ -56,6 +62,15 @@ import {
   isSlotPastGracePeriod,
   resolveConfiguredInterviewDuration,
 } from './interviewLifecycle';
+import {
+  filterEligibleInterviewSlotsForApplication,
+  getEarliestEligibleInterviewDateIST,
+  toISTCalendarDateString,
+  validateApplicationSlotBookingRules,
+  type AuthoritativeApplicationRecord,
+  type AuthoritativeSlotRecord,
+  type BookingActorContext,
+} from './interviewBookingEligibility';
 
 // ===== Candidate Profile =====
 export async function getCandidateProfile(userId: string) {
@@ -442,10 +457,11 @@ export async function duplicateJob(id: string): Promise<{ data: RmsJobPosting | 
     multiple_locations_config,
     ...rest
   } = src;
+  const copyBase = buildDuplicateSlugBase(src.slug, src.title);
   const payload: any = {
     ...rest,
     title: `${src.title} (Copy)`,
-    slug: `${src.slug}-copy-${Date.now().toString(36)}`,
+    slug: copyBase,
     status: 'draft',
     is_trashed: false,
     trashed_at: null,
@@ -472,11 +488,21 @@ export async function duplicateJob(id: string): Promise<{ data: RmsJobPosting | 
     ...(location_questions !== undefined ? { location_questions } : {}),
     ...(multiple_locations_config !== undefined ? { multiple_locations_config } : {}),
   };
-  const { data: inserted, error: insErr } = await supabase
-    .from('rms_job_postings' as never)
-    .insert(payload as never)
-    .select('*')
-    .single();
+
+  const { data: inserted, error: insErr } = await executeWithUniqueSlugRetry({
+    title: payload.title,
+    department: payload.department,
+    requestedSlug: copyBase,
+    fetchTakenSlugs: fetchTakenJobSlugsFromDb,
+    executeWrite: async (resolvedSlug) => {
+      payload.slug = resolvedSlug;
+      return supabase
+        .from('rms_job_postings' as never)
+        .insert(payload as never)
+        .select('*')
+        .single();
+    },
+  });
   if (insErr) return { data: null, error: insErr.message };
   return { data: hydrateJob(inserted), error: null };
 }
@@ -778,6 +804,38 @@ export async function getJob(id: string) {
   return { data: hydrateJob(data), error };
 }
 
+async function fetchTakenJobSlugsFromDb(
+  canonicalBase: string,
+  department?: string | null,
+  excludeId?: string,
+): Promise<string[]> {
+  if (!canonicalBase) return [];
+
+  const deptSlug = department ? slugifySlugSegment(department) : '';
+  const filterParts = [`slug.eq.${canonicalBase}`, `slug.like.${canonicalBase}-%`];
+  if (deptSlug && canonicalBase !== deptSlug && !canonicalBase.endsWith(`-${deptSlug}`)) {
+    const withDept = `${canonicalBase}-${deptSlug}`;
+    filterParts.push(`slug.eq.${withDept}`, `slug.like.${withDept}-%`);
+  }
+
+  let query = supabase
+    .from('rms_job_postings' as never)
+    .select('id, slug')
+    .or(filterParts.join(','));
+  if (excludeId) {
+    query = query.neq('id', excludeId);
+  }
+
+  const { data: existingRows, error: lookupError } = await query;
+  if (lookupError || !Array.isArray(existingRows)) {
+    return [];
+  }
+
+  return (existingRows as Array<{ slug?: string | null }>)
+    .map(r => r.slug || '')
+    .filter(Boolean);
+}
+
 export async function upsertJob(job: Partial<RmsJobPosting>) {
   const { data: { session } } = await supabase.auth.getSession();
   if (!session?.user) {
@@ -820,35 +878,52 @@ export async function upsertJob(job: Partial<RmsJobPosting>) {
     ...(auto_calculate_vacancies !== undefined ? { auto_calculate_vacancies: Boolean(auto_calculate_vacancies) } : {}),
   };
 
-  let { data, error } = await supabase
-    .from('rms_job_postings' as never)
-    .upsert(payload)
-    .select()
-    .single();
+  const executeUpsert = async (resolvedSlug: string) => {
+    if (resolvedSlug) {
+      payload.slug = resolvedSlug;
+    }
+    let result = await supabase
+      .from('rms_job_postings' as never)
+      .upsert(payload)
+      .select()
+      .single();
 
-  // Graceful recovery: If PostgREST fails due to a missing column in the schema cache (e.g. auto_calculate_vacancies),
-  // strip the offending top-level column, preserve it inside vacancy_allocations JSONB, and retry automatically.
-  if (error && error.message) {
-    const missingColMatch = error.message.match(/Could not find the '([^']+)' column of 'rms_job_postings' in the schema cache/i);
-    if (missingColMatch && missingColMatch[1]) {
-      const missingCol = missingColMatch[1];
-      if (payload[missingCol] !== undefined) {
-        payload.vacancy_allocations = {
-          ...(payload.vacancy_allocations ?? {}),
-          [missingCol]: payload[missingCol],
-        };
-        delete payload[missingCol];
+    // Graceful recovery: If PostgREST fails due to a missing column in the schema cache (e.g. auto_calculate_vacancies),
+    // strip the offending top-level column, preserve it inside vacancy_allocations JSONB, and retry automatically.
+    if (result.error && result.error.message) {
+      const missingColMatch = result.error.message.match(/Could not find the '([^']+)' column of 'rms_job_postings' in the schema cache/i);
+      if (missingColMatch && missingColMatch[1]) {
+        const missingCol = missingColMatch[1];
+        if (payload[missingCol] !== undefined) {
+          payload.vacancy_allocations = {
+            ...(payload.vacancy_allocations ?? {}),
+            [missingCol]: payload[missingCol],
+          };
+          delete payload[missingCol];
 
-        const retryResult = await supabase
-          .from('rms_job_postings' as never)
-          .upsert(payload)
-          .select()
-          .single();
-        data = retryResult.data;
-        error = retryResult.error;
+          result = await supabase
+            .from('rms_job_postings' as never)
+            .upsert(payload)
+            .select()
+            .single();
+        }
       }
     }
-  }
+
+    return result;
+  };
+
+  const { data, error } =
+    payload.title?.trim() || payload.slug?.trim()
+      ? await executeWithUniqueSlugRetry({
+          title: payload.title || '',
+          department: payload.department,
+          requestedSlug: payload.slug,
+          excludeId: payload.id,
+          fetchTakenSlugs: fetchTakenJobSlugsFromDb,
+          executeWrite: executeUpsert,
+        })
+      : { ...(await executeUpsert('')), resolvedSlug: '', attempts: 1, delaysMs: [] };
 
   const hydrated = hydrateJob(data);
   if (!error && hydrated) {
@@ -1218,9 +1293,78 @@ export async function listWorkflowTemplates() {
 }
 
 // ===== Interview Slots =====
-export async function listAvailableSlots(jobPostingId: string, dateStr?: string) {
+export interface ListAvailableSlotsOptions {
+  dateStr?: string;
+  applicationId?: string;
+  submittedAt?: string | null;
+}
+
+const HR_ADMIN_ROLES = new Set(['hr', 'hr_manager', 'admin', 'super_admin']);
+
+async function resolveBookingActorContext(candidateMobile?: string): Promise<BookingActorContext> {
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  if (candidateSession?.user) {
+    return {
+      authUserId: candidateSession.user.id,
+      authUserPhone: candidateSession.user.phone,
+      candidateMobile,
+      isAdminOrHrStaff: false,
+    };
+  }
+
+  const staffSession = (await supabase.auth.getSession()).data.session;
+  if (staffSession?.user) {
+    const role = String(
+      (staffSession.user.app_metadata as any)?.role ||
+      (staffSession.user.user_metadata as any)?.role ||
+      '',
+    ).toLowerCase();
+    return {
+      authUserId: staffSession.user.id,
+      authUserPhone: staffSession.user.phone,
+      candidateMobile,
+      isAdminOrHrStaff: HR_ADMIN_ROLES.has(role),
+    };
+  }
+
+  return {
+    authUserId: null,
+    authUserPhone: null,
+    candidateMobile,
+    isAdminOrHrStaff: false,
+  };
+}
+
+export async function listAvailableSlots(
+  jobPostingId: string,
+  dateStrOrOptions?: string | ListAvailableSlotsOptions,
+) {
   const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
   const client = candidateSession ? candidateSupabase : supabase;
+
+  const normalizedOpts: ListAvailableSlotsOptions =
+    typeof dateStrOrOptions === 'string'
+      ? { dateStr: dateStrOrOptions }
+      : (dateStrOrOptions ?? {});
+  const { dateStr, applicationId } = normalizedOpts;
+
+  // Resolve authoritative application submission timestamp from database when applicationId is provided
+  let authoritativeSubmittedAt: string | null = normalizedOpts.submittedAt ?? null;
+  if (applicationId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(applicationId.trim())) {
+    try {
+      const { data: appRow } = await client
+        .from('rms_applications' as never)
+        .select('id, submitted_at')
+        .eq('id', applicationId.trim())
+        .maybeSingle();
+      if (appRow && (appRow as any).submitted_at) {
+        authoritativeSubmittedAt = (appRow as any).submitted_at;
+      }
+    } catch {}
+  }
+
+  const submissionDateIST = toISTCalendarDateString(authoritativeSubmittedAt);
+  const earliestEligibleDateIST = getEarliestEligibleInterviewDateIST(authoritativeSubmittedAt);
 
   // 1. Check if the specific position has interview booking halted or non-active
   if (jobPostingId) {
@@ -1248,6 +1392,8 @@ export async function listAvailableSlots(jobPostingId: string, dateStr?: string)
             effectiveDate,
             expectedResumeDate,
             jobTitle: ((jobData as any).title || '') as string,
+            submissionDateIST,
+            earliestEligibleDateIST,
             error: null,
           };
         }
@@ -1262,11 +1408,15 @@ export async function listAvailableSlots(jobPostingId: string, dateStr?: string)
     .eq('status', 'open');
 
   const { dateStr: todayIST } = getCurrentISTDateAndMinutes();
+  const minEligibleDateIST =
+    earliestEligibleDateIST && earliestEligibleDateIST > todayIST
+      ? earliestEligibleDateIST
+      : todayIST;
 
   if (dateStr) {
     query = query.eq('slot_date', dateStr);
   } else {
-    query = query.gte('slot_date', todayIST);
+    query = query.gte('slot_date', minEligibleDateIST);
   }
 
   query = query.order('slot_date').order('slot_time');
@@ -1277,18 +1427,31 @@ export async function listAvailableSlots(jobPostingId: string, dateStr?: string)
 
   const { data, error } = await query;
 
-  // Strict IST Future Validation: Exclude slots that have already passed in IST
-  const unexpiredSlots = ((data ?? []) as RmsInterviewSlot[]).filter(s => {
-    if (isSlotExpiredIST(s.slot_date, s.slot_time)) return false;
-    return s.booked_count < s.capacity;
-  });
+  // Strict IST Future + Application Next-Day Eligibility Validation
+  const eligibleSlots = filterEligibleInterviewSlotsForApplication(
+    (data ?? []) as RmsInterviewSlot[],
+    {
+      submittedAt: authoritativeSubmittedAt,
+      jobPostingId,
+    },
+  );
 
   return {
-    data: unexpiredSlots,
+    data: eligibleSlots,
     isPaused: false,
     jobTitle: '',
+    submissionDateIST,
+    earliestEligibleDateIST,
     error,
   };
+}
+
+export async function listAvailableSlotsForApplication(
+  jobPostingId: string,
+  applicationId?: string,
+  submittedAt?: string | null,
+) {
+  return listAvailableSlots(jobPostingId, { applicationId, submittedAt });
 }
 
 export async function getMyInterviewBooking(applicationId: string) {
@@ -1993,36 +2156,55 @@ export async function bookApplicationToSlot(applicationId: string, slotId: strin
     };
   }
 
-  // Pre-validate that target slot is not expired in IST
-  try {
-    const { data: slotCheck } = await client
+  // Authoritative Backend Enforcement:
+  // 1. Identify authenticated candidate
+  // 2. Verify candidate owns the specific application
+  // 3. Retrieve authoritative application submitted_at & convert to Asia/Kolkata calendar date
+  // 4. Reject same-day or earlier booking attempts and expired/full/mismatched slots
+  const [actor, appLookupRes, slotLookupRes] = await Promise.all([
+    resolveBookingActorContext(resolvedMobile),
+    client
+      .from('rms_applications' as never)
+      .select('id, candidate_id, job_posting_id, status, submitted_at, candidate:rms_candidate_profiles(id, user_id, mobile)')
+      .eq('id', targetAppId)
+      .maybeSingle(),
+    client
       .from('rms_interview_slots' as never)
-      .select('id, slot_date, slot_time, capacity, booked_count, status')
+      .select('id, job_posting_id, slot_date, slot_time, capacity, booked_count, status')
       .eq('id', slotId)
-      .maybeSingle();
+      .maybeSingle(),
+  ]);
 
-    if (slotCheck) {
-      if (isSlotExpiredIST((slotCheck as any).slot_date, (slotCheck as any).slot_time)) {
-        return {
-          data: null,
-          error: {
-            message: 'Cannot book an expired interview slot. Please select a future time slot.',
-            code: 'SLOT_EXPIRED',
-          } as any,
-        };
-      }
-      if ((slotCheck as any).status !== 'open' || (slotCheck as any).booked_count >= (slotCheck as any).capacity) {
-        return {
-          data: null,
-          error: {
-            message: 'This interview slot is already full. Please choose another slot.',
-            code: 'SLOT_FULL',
-          } as any,
-        };
-      }
-    }
-  } catch (checkErr) {
-    console.warn('[bookApplicationToSlot] Slot pre-check warning:', checkErr);
+  if (appLookupRes.error) {
+    return {
+      data: null,
+      error: {
+        message: appLookupRes.error.message || 'Unable to verify application record before booking.',
+        code: 'APP_LOOKUP_FAILED',
+      } as any,
+    };
+  }
+  if (slotLookupRes.error) {
+    return {
+      data: null,
+      error: {
+        message: slotLookupRes.error.message || 'Unable to verify selected interview slot.',
+        code: 'SLOT_LOOKUP_FAILED',
+      } as any,
+    };
+  }
+
+  const bookingCheck = validateApplicationSlotBookingRules({
+    actor,
+    application: (appLookupRes.data as unknown as AuthoritativeApplicationRecord | null) ?? null,
+    slot: (slotLookupRes.data as unknown as AuthoritativeSlotRecord | null) ?? null,
+  });
+
+  if (!bookingCheck.ok) {
+    return {
+      data: null,
+      error: bookingCheck.error as any,
+    };
   }
 
   // 1. Atomic Concurrency-Safe Booking via PostgreSQL RPC with row-level locking
@@ -4009,40 +4191,52 @@ export async function requestCandidateReschedule(
     console.warn('[requestCandidateReschedule] Duplicate check error:', dupCheckErr);
   }
 
-  // 2. Strict Backend Validation: Target slot exists, capacity, position match, and IST not expired
-  try {
-    const { data: targetSlot, error: slotErr } = await client
+  // 2. Strict Backend Validation: Ownership, target slot capacity, position match, IST future, and same-day submission restriction
+  const [actor, slotLookup, appLookup] = await Promise.all([
+    resolveBookingActorContext(),
+    client
       .from('rms_interview_slots' as never)
       .select('id, slot_date, slot_time, job_posting_id, capacity, booked_count, status')
       .eq('id', newSlotId)
-      .maybeSingle();
+      .maybeSingle(),
+    client
+      .from('rms_applications' as never)
+      .select('id, candidate_id, job_posting_id, status, submitted_at, candidate:rms_candidate_profiles(id, user_id, mobile)')
+      .eq('id', applicationId)
+      .maybeSingle(),
+  ]);
 
-    if (slotErr || !targetSlot) {
-      return { data: null, error: 'Selected interview slot is invalid or no longer exists.' };
+  if (slotLookup.error || !slotLookup.data) {
+    return { data: null, error: 'Selected interview slot is invalid or no longer exists.' };
+  }
+
+  if (appLookup.data) {
+    const rescheduleValidation = validateApplicationSlotBookingRules({
+      actor,
+      application: appLookup.data as unknown as AuthoritativeApplicationRecord,
+      slot: slotLookup.data as unknown as AuthoritativeSlotRecord,
+    });
+    if (!rescheduleValidation.ok) {
+      return { data: null, error: rescheduleValidation.error.message };
     }
-
-    if ((targetSlot as any).status !== 'open' || (targetSlot as any).booked_count >= (targetSlot as any).capacity) {
+  } else {
+    const targetSlot = slotLookup.data as any;
+    if (targetSlot.status !== 'open' || targetSlot.booked_count >= targetSlot.capacity) {
       return { data: null, error: 'The selected interview slot is full. Please choose another slot.' };
     }
-
-    if (isSlotExpiredIST((targetSlot as any).slot_date, (targetSlot as any).slot_time)) {
+    if (isSlotExpiredIST(targetSlot.slot_date, targetSlot.slot_time)) {
       return { data: null, error: 'Cannot book an expired interview slot. Please select a future time slot.' };
     }
-
-    // Strict Position-Specific Validation
-    if ((targetSlot as any).job_posting_id) {
-      const { data: appData } = await client
+    if (targetSlot.job_posting_id && applicationId) {
+      const { data: fallbackApp } = await client
         .from('rms_applications' as never)
         .select('id, job_posting_id')
         .eq('id', applicationId)
         .maybeSingle();
-
-      if (appData && (appData as any).job_posting_id && (appData as any).job_posting_id !== (targetSlot as any).job_posting_id) {
+      if (fallbackApp && (fallbackApp as any).job_posting_id && (fallbackApp as any).job_posting_id !== targetSlot.job_posting_id) {
         return { data: null, error: 'Selected slot does not match your applied position.' };
       }
     }
-  } catch (valErr: any) {
-    console.warn('[requestCandidateReschedule] Validation check warning:', valErr);
   }
 
   // 3. Strict Current Booking & 24-Hour Approval Validation

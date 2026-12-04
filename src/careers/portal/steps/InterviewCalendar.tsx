@@ -18,12 +18,17 @@ import {
 } from 'lucide-react';
 import type { RmsInterviewSlot, PositionInterviewStatus } from '../../lib/types';
 import { listAvailableSlots } from '../../lib/api';
+import {
+  filterEligibleInterviewSlotsForApplication,
+  toISTCalendarDateString,
+} from '../../lib/interviewBookingEligibility';
 import { supabase, candidateSupabase } from '../../../lib/supabase/client';
 
 export interface InterviewCalendarProps {
   jobPostingId: string;
   jobTitle?: string;
   applicationId?: string;
+  submittedAt?: string | null;
   selectedSlotId?: string | null;
   onSelectSlot?: (slot: RmsInterviewSlot) => void;
   onConfirmBooking?: (slot: RmsInterviewSlot) => Promise<void>;
@@ -94,6 +99,8 @@ function formatSlotTimeRange(timeStr: string, durationMinutes = 20): string {
 export default function InterviewCalendar({
   jobPostingId,
   jobTitle,
+  applicationId,
+  submittedAt,
   selectedSlotId: externalSelectedSlotId,
   onSelectSlot,
   onConfirmBooking,
@@ -128,11 +135,22 @@ export default function InterviewCalendar({
   const [internalSelectedSlot, setInternalSelectedSlot] = useState<RmsInterviewSlot | null>(null);
   const [submittingAction, setSubmittingAction] = useState<boolean>(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [authoritativeSubmittedAt, setAuthoritativeSubmittedAt] = useState<string | null>(submittedAt || null);
+
+  useEffect(() => {
+    if (submittedAt) setAuthoritativeSubmittedAt(submittedAt);
+  }, [submittedAt]);
 
   // ── Fetch Slots ─────────────────────────────────────────────────────────────
   const fetchMonthSlots = useCallback(async () => {
     if (preloadedSlots) {
-      setSlots(preloadedSlots.filter(s => !excludeSlotId || s.id !== excludeSlotId));
+      setSlots(
+        filterEligibleInterviewSlotsForApplication(preloadedSlots, {
+          submittedAt: authoritativeSubmittedAt,
+          excludeSlotId,
+          jobPostingId,
+        }),
+      );
       setLoading(false);
       return;
     }
@@ -147,7 +165,10 @@ export default function InterviewCalendar({
     setIsBookingPaused(false);
 
     try {
-      const res = await listAvailableSlots(jobPostingId);
+      const res = await listAvailableSlots(jobPostingId, {
+        applicationId,
+        submittedAt: authoritativeSubmittedAt,
+      });
       if (res.isPaused) {
         setIsBookingPaused(true);
         setPositionStatus((res as any).interviewStatus || 'paused');
@@ -160,7 +181,15 @@ export default function InterviewCalendar({
       if (res.error) {
         throw new Error(res.error.message || 'Failed to fetch interview slots');
       }
-      const filtered = (res.data || []).filter(s => !excludeSlotId || s.id !== excludeSlotId);
+      const submissionRef = (res as any).submissionDateIST || authoritativeSubmittedAt;
+      if ((res as any).submissionDateIST && !authoritativeSubmittedAt) {
+        setAuthoritativeSubmittedAt((res as any).submissionDateIST);
+      }
+      const filtered = filterEligibleInterviewSlotsForApplication(res.data || [], {
+        submittedAt: submissionRef,
+        excludeSlotId,
+        jobPostingId,
+      });
       setSlots(filtered);
     } catch (err: any) {
       console.error('[InterviewCalendar] Error loading slots:', err);
@@ -168,7 +197,7 @@ export default function InterviewCalendar({
     } finally {
       setLoading(false);
     }
-  }, [jobPostingId, preloadedSlots, excludeSlotId, today]);
+  }, [jobPostingId, applicationId, authoritativeSubmittedAt, preloadedSlots, excludeSlotId, today]);
 
   useEffect(() => {
     fetchMonthSlots();
@@ -243,6 +272,8 @@ export default function InterviewCalendar({
       days.push(null);
     }
 
+    const submissionDateIST = toISTCalendarDateString(authoritativeSubmittedAt);
+
     // Days of the month
     for (let dayNum = 1; dayNum <= totalDaysInMonth; dayNum++) {
       const dateObj = new Date(currentYearNum, currentMonthNum, dayNum);
@@ -253,8 +284,10 @@ export default function InterviewCalendar({
       const dd = String(dateObj.getDate()).padStart(2, '0');
       const dateStr = `${yyyy}-${mm}-${dd}`;
 
-      const isPast = dateObj.getTime() < today.getTime();
-      const daySlots = slotMap.get(dateStr) || [];
+      const isPast =
+        dateObj.getTime() < today.getTime() ||
+        Boolean(submissionDateIST && dateStr <= submissionDateIST);
+      const daySlots = isPast ? [] : (slotMap.get(dateStr) || []);
 
       let totalCapacity = 0;
       let totalBooked = 0;
@@ -300,7 +333,7 @@ export default function InterviewCalendar({
     }
 
     return days;
-  }, [slots, currentYearNum, currentMonthNum, today]);
+  }, [slots, currentYearNum, currentMonthNum, today, authoritativeSubmittedAt]);
 
   // Automatically select first available date if nothing is selected
   useEffect(() => {
@@ -701,9 +734,13 @@ export default function InterviewCalendar({
           {!selectedDateStr ? (
             <div className="p-8 bg-slate-50 rounded-2xl border border-slate-200 text-center space-y-2">
               <CalendarIcon className="w-8 h-8 text-slate-300 mx-auto" />
-              <p className="text-xs font-bold text-slate-700">Please choose a date from the calendar</p>
+              <p className="text-xs font-bold text-slate-700">
+                {slots.length === 0 ? 'No eligible interview dates available' : 'Please choose a date from the calendar'}
+              </p>
               <p className="text-[11px] text-slate-500 max-w-xs mx-auto">
-                Select any highlighted green or amber date on the left to view available interview timings.
+                {slots.length === 0
+                  ? 'Interviews can be booked from the calendar day after your application submission date, subject to slot availability.'
+                  : 'Select any highlighted green or amber date on the left to view available interview timings.'}
               </p>
             </div>
           ) : activeDateSlots.length === 0 ? (

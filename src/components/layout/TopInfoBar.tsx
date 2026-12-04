@@ -40,7 +40,7 @@ const TopInfoBar = () => {
               className="group flex items-center gap-2 hover:text-white transition-colors duration-200 min-w-0"
             >
               <Mail className="w-3.5 h-3.5 text-primary-400 group-hover:text-accent-saffron-400 transition-colors duration-200 shrink-0" />
-              <span className="text-[14px] font-medium truncate">info@abhinavbharatfoundation.org</span>
+              <span className="text-xs sm:text-[14px] font-medium max-w-[140px] xs:max-w-[180px] sm:max-w-none truncate">info@abhinavbharatfoundation.org</span>
             </a>
 
             <span className={divider} />

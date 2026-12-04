@@ -18,6 +18,7 @@ import HRFaqManager from './HRFaqManager';
 import HRLocationAndVacancyManager from './components/HRLocationAndVacancyManager';
 import HRQuestionnaireBuilder from './components/HRQuestionnaireBuilder';
 import { broadcastJobUpdate } from '../lib/jobEvents';
+import { buildAutoSlugBase, resolveUniqueJobSlug } from '../lib/jobSlug';
 import { supabase } from '../../lib/supabase/client';
 import {
   listAllJobs, upsertJob, listWorkflowTemplates, archiveJob, duplicateJob,
@@ -264,8 +265,23 @@ export default function HRJobPostingEditor() {
 
   const set = (key: keyof RmsJobPosting, v: unknown) => setFormData(f => ({ ...f, [key]: v }));
 
-  const generateSlug = (title: string) =>
-    title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const getOtherJobSlugs = (excludeId?: string) =>
+    jobs
+      .filter(j => j.id !== excludeId && Boolean(j.slug))
+      .map(j => j.slug);
+
+  const generateUniqueSlug = (
+    title: string,
+    department?: string | null,
+    requestedSlug?: string | null,
+    excludeId?: string,
+  ) =>
+    resolveUniqueJobSlug({
+      title,
+      department,
+      requestedSlug,
+      existingSlugs: getOtherJobSlugs(excludeId),
+    });
 
   const showSuccess = (msg: string) => {
     setSuccessMsg(msg);
@@ -368,7 +384,12 @@ export default function HRJobPostingEditor() {
       skills_required: currentSkills,
       required_documents: currentDocs,
     };
-    if (!payload.slug?.trim() && payload.title?.trim()) payload.slug = generateSlug(payload.title);
+    payload.slug = generateUniqueSlug(
+      payload.title || '',
+      payload.department,
+      payload.slug,
+      payload.id,
+    );
     if (!payload.id && !payload.created_by) {
       const { data: { user } } = await supabase.auth.getUser();
       if (user?.id) payload.created_by = user.id;
@@ -408,7 +429,8 @@ export default function HRJobPostingEditor() {
     showSuccess('Changes saved successfully.');
     if (savedJob) {
       setFormData(savedJob);
-      setIsSlugManuallyEdited(Boolean(savedJob.slug && savedJob.title && savedJob.slug !== generateSlug(savedJob.title)));
+      const autoBase = buildAutoSlugBase(savedJob.title || '', savedJob.department);
+      setIsSlugManuallyEdited(Boolean(savedJob.slug && (savedJob.id || savedJob.slug !== autoBase)));
       broadcastJobUpdate(savedJob);
     }
     load();
@@ -445,7 +467,8 @@ export default function HRJobPostingEditor() {
 
   // ── Open Edit Form ────────────────────────────────────────────────────────
   const openEditForm = (job: RmsJobPosting) => {
-    const isCustomSlug = Boolean(job.slug && job.title && job.slug !== generateSlug(job.title));
+    const autoBase = buildAutoSlugBase(job.title || '', job.department);
+    const isCustomSlug = Boolean(job.slug && (job.id || (job.title && job.slug !== autoBase)));
     setIsSlugManuallyEdited(isCustomSlug);
 
     const normalizedEligibility = Array.isArray(job.eligibility_criteria)
@@ -944,7 +967,7 @@ export default function HRJobPostingEditor() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   {[
                     { label: 'Job Title *', key: 'title', placeholder: 'e.g. District Coordinator' },
-                    { label: 'URL Slug *', key: 'slug', placeholder: 'auto-generated from title' },
+                    { label: 'URL Slug *', key: 'slug', placeholder: 'auto-generated from title & department' },
                     { label: 'Department / Project', key: 'department', placeholder: 'e.g. MAHA-AGRI PROJECT / Operations' },
                     { label: 'Experience Required', key: 'experience_required', placeholder: 'e.g. 2+ years' },
                   ].map(f => (
@@ -956,11 +979,21 @@ export default function HRJobPostingEditor() {
                           if (f.key === 'title') {
                             setFormData(prev => {
                               const isSlugEmpty = !prev.slug || !prev.slug.trim();
-                              const shouldAutoSlug = !isSlugManuallyEdited || isSlugEmpty;
+                              const shouldAutoSlug = (!prev.id && !isSlugManuallyEdited) || isSlugEmpty;
                               return {
                                 ...prev,
                                 title: val,
-                                slug: shouldAutoSlug ? generateSlug(val) : prev.slug,
+                                slug: shouldAutoSlug ? generateUniqueSlug(val, prev.department, undefined, prev.id) : prev.slug,
+                              };
+                            });
+                          } else if (f.key === 'department') {
+                            setFormData(prev => {
+                              const isSlugEmpty = !prev.slug || !prev.slug.trim();
+                              const shouldAutoSlug = (!prev.id && !isSlugManuallyEdited) || isSlugEmpty;
+                              return {
+                                ...prev,
+                                department: val,
+                                slug: shouldAutoSlug ? generateUniqueSlug(prev.title || '', val, undefined, prev.id) : prev.slug,
                               };
                             });
                           } else if (f.key === 'slug') {
@@ -975,6 +1008,11 @@ export default function HRJobPostingEditor() {
                           }
                         }}
                         className="w-full border border-primary-200 rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:border-primary-500 bg-white" />
+                      {f.key === 'slug' && (
+                        <p className="text-[11px] text-primary-400 mt-1 truncate">
+                          Public URL: <span className="font-mono text-primary-600">/careers/jobs/{formData.slug || '...'}</span> (auto-includes department &amp; stays unique)
+                        </p>
+                      )}
                     </div>
                   ))}
                   <div>

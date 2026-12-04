@@ -32,7 +32,20 @@ import {
 } from 'lucide-react';
 import type { RmsJobPosting, RmsInterviewSlot, RmsInterviewBooking } from '../../lib/types';
 import { useCandidateAuth } from '../../lib/CandidateAuthContext';
-import { getMyInterviewBooking, listAvailableSlots, bookApplicationToSlot, getMyPayments, resolveCandidateApplication } from '../../lib/api';
+import {
+  getMyInterviewBooking,
+  listAvailableSlots,
+  listAvailableSlotsForApplication,
+  bookApplicationToSlot,
+  getMyPayments,
+  resolveCandidateApplication,
+} from '../../lib/api';
+import {
+  filterEligibleInterviewSlotsForApplication,
+  formatISTCalendarDateLabel,
+  getEarliestEligibleInterviewDateIST,
+  toISTCalendarDateString,
+} from '../../lib/interviewBookingEligibility';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:4000';
 
@@ -144,6 +157,7 @@ export default function Step4Confirmation({
   const [pendingConfirmationSlot, setPendingConfirmationSlot] = useState<RmsInterviewSlot | null>(null);
   const [slotBookingProcessing, setSlotBookingProcessing] = useState<boolean>(false);
   const [slotBookingError, setSlotBookingError] = useState<string | null>(null);
+  const [authoritativeSubmittedAt, setAuthoritativeSubmittedAt] = useState<string | null>(submittedAt || null);
 
   // ── Enhancement States: Filter, Full Calendar & Month View ─────────────────
   const [timeFilter, setTimeFilter] = useState<'all' | 'morning' | 'afternoon' | 'evening'>('all');
@@ -178,6 +192,9 @@ export default function Step4Confirmation({
           if (resolved.data.status) {
             setCurrentStatus(resolved.data.status);
           }
+          if (resolved.data.submitted_at) {
+            setAuthoritativeSubmittedAt(resolved.data.submitted_at);
+          }
         }
       } catch {}
     }
@@ -189,6 +206,13 @@ export default function Step4Confirmation({
       const bookingRes = await getMyInterviewBooking(currentAppId);
       if (bookingRes.data) {
         setInterviewBooking(bookingRes.data);
+      } else if (!authoritativeSubmittedAt && job?.id && cleanMobile) {
+        try {
+          const resolved = await resolveCandidateApplication(job.id, cleanMobile);
+          if (resolved.data?.submitted_at) {
+            setAuthoritativeSubmittedAt(resolved.data.submitted_at);
+          }
+        } catch {}
       }
     } catch {
       // Graceful fallback
@@ -339,11 +363,43 @@ export default function Step4Confirmation({
     setSlotsLoading(true);
     setSlotBookingError(null);
     try {
-      const { data, error } = await listAvailableSlots(job.id);
-      if (error) {
+      let targetAppId = activeAppId;
+      let effectiveSubmittedAt = authoritativeSubmittedAt;
+      const cleanMobile = (
+        verifiedMobile ||
+        profile?.mobile ||
+        (typeof window !== 'undefined' ? sessionStorage.getItem('maha_candidate_verified_mobile') || localStorage.getItem('maha_candidate_verified_mobile') : '') ||
+        ''
+      ).replace(/\D/g, '').slice(-10);
+
+      if ((!isValidUuid(targetAppId) || !effectiveSubmittedAt) && job?.id && cleanMobile) {
+        try {
+          const resolved = await resolveCandidateApplication(job.id, cleanMobile);
+          if (resolved.data?.id && isValidUuid(resolved.data.id)) {
+            targetAppId = resolved.data.id;
+            setActiveAppId(resolved.data.id);
+          }
+          if (resolved.data?.submitted_at) {
+            effectiveSubmittedAt = resolved.data.submitted_at;
+            setAuthoritativeSubmittedAt(resolved.data.submitted_at);
+          }
+        } catch {}
+      }
+
+      const res = isValidUuid(targetAppId)
+        ? await listAvailableSlotsForApplication(job.id, targetAppId, effectiveSubmittedAt)
+        : await listAvailableSlots(job.id);
+      if (res.error) {
         setSlotBookingError('Unable to load available slots. Please try again.');
       } else {
-        const slots = data || [];
+        const dbSubmissionRef = (res as any).submissionDateIST || effectiveSubmittedAt;
+        if ((res as any).submissionDateIST && !authoritativeSubmittedAt) {
+          setAuthoritativeSubmittedAt((res as any).submissionDateIST);
+        }
+        const slots = filterEligibleInterviewSlotsForApplication(res.data || [], {
+          submittedAt: dbSubmissionRef,
+          jobPostingId: job.id,
+        });
         setAvailableSlots(slots);
         if (slots.length > 0) {
           const sorted = [...slots].sort((a, b) => new Date(a.slot_date).getTime() - new Date(b.slot_date).getTime());
@@ -362,10 +418,27 @@ export default function Step4Confirmation({
     }
   };
 
+  const submissionDateIST = useMemo(
+    () => toISTCalendarDateString(authoritativeSubmittedAt),
+    [authoritativeSubmittedAt],
+  );
+  const earliestEligibleDateIST = useMemo(
+    () => getEarliestEligibleInterviewDateIST(authoritativeSubmittedAt),
+    [authoritativeSubmittedAt],
+  );
+  const eligibleAvailableSlots = useMemo(
+    () =>
+      filterEligibleInterviewSlotsForApplication(availableSlots, {
+        submittedAt: authoritativeSubmittedAt,
+        jobPostingId: job?.id,
+      }),
+    [availableSlots, authoritativeSubmittedAt, job?.id],
+  );
+
   // ── Two-Tier Slot Grouping: Dates & Morning/Afternoon Sessions ─────────────
   const dateSlotGroups = useMemo(() => {
     const map = new Map<string, RmsInterviewSlot[]>();
-    availableSlots.forEach(slot => {
+    eligibleAvailableSlots.forEach(slot => {
       const dKey = String(slot.slot_date).split('T')[0];
       if (!map.has(dKey)) map.set(dKey, []);
       map.get(dKey)!.push(slot);
@@ -389,15 +462,15 @@ export default function Step4Confirmation({
         availableSeats,
       };
     });
-  }, [availableSlots]);
+  }, [eligibleAvailableSlots]);
 
   // Overall Availability Metrics
   const totalAvailableSeats = useMemo(() => {
-    return availableSlots.reduce(
+    return eligibleAvailableSlots.reduce(
       (sum, s) => sum + Math.max(0, (s.capacity || 1) - (s.booked_count || 0)),
       0
     );
-  }, [availableSlots]);
+  }, [eligibleAvailableSlots]);
 
   const earliestAvailableDateDisplay = useMemo(() => {
     if (dateSlotGroups.length === 0) return null;
@@ -449,8 +522,8 @@ export default function Step4Confirmation({
 
   const activeSelectedSlot = useMemo(() => {
     if (!selectedSlotId) return null;
-    return availableSlots.find(s => s.id === selectedSlotId) || null;
-  }, [availableSlots, selectedSlotId]);
+    return eligibleAvailableSlots.find(s => s.id === selectedSlotId) || null;
+  }, [eligibleAvailableSlots, selectedSlotId]);
 
   // ── Smart Suggested Slot: First genuinely available slot for selected date ─
   // Note: Only highlighted as a suggestion with pulse animation. Never auto-selected as final.
@@ -510,7 +583,8 @@ export default function Step4Confirmation({
       const mm = String(dObj.getMonth() + 1).padStart(2, '0');
       const dd = String(dObj.getDate()).padStart(2, '0');
       const dateStr = `${yyyy}-${mm}-${dd}`;
-      const seats = groupMap.get(dateStr);
+      const isBeforeEligibleDate = Boolean(submissionDateIST && dateStr <= submissionDateIST);
+      const seats = isBeforeEligibleDate ? undefined : groupMap.get(dateStr);
       days.push({
         dateStr,
         dayNum: d,
@@ -520,7 +594,7 @@ export default function Step4Confirmation({
     }
 
     return days;
-  }, [calendarViewMonth, dateSlotGroups]);
+  }, [calendarViewMonth, dateSlotGroups, submissionDateIST]);
 
   const handlePrevMonth = () => {
     setCalendarViewMonth(prev => new Date(prev.getFullYear(), prev.getMonth() - 1, 1));
@@ -580,13 +654,17 @@ export default function Step4Confirmation({
         const errMsg = (error as any)?.message || 'Failed to book slot. Please select another slot.';
         const isRace =
           (error as any)?.code === 'SLOT_FULL' ||
+          (error as any)?.code === 'SAME_DAY_BOOKING_NOT_ALLOWED' ||
           errMsg.toLowerCase().includes('full') ||
           errMsg.toLowerCase().includes('already booked') ||
           errMsg.toLowerCase().includes('capacity');
 
-        const formattedErr = isRace
-          ? 'This slot was just booked by another applicant. We have refreshed the live slot list for you. Please choose another available slot.'
-          : errMsg;
+        const formattedErr =
+          (error as any)?.code === 'SAME_DAY_BOOKING_NOT_ALLOWED'
+            ? errMsg
+            : isRace
+            ? 'This slot was just booked by another applicant. We have refreshed the live slot list for you. Please choose another available slot.'
+            : errMsg;
 
         setSlotBookingError(formattedErr);
 
@@ -594,8 +672,17 @@ export default function Step4Confirmation({
           setSelectedSlotId(null);
           setPendingConfirmationSlot(null);
           try {
-            const fresh = await listAvailableSlots(job.id);
-            if (fresh.data) setAvailableSlots(fresh.data);
+            const fresh = isValidUuid(applicationId)
+              ? await listAvailableSlotsForApplication(job.id, applicationId, authoritativeSubmittedAt)
+              : await listAvailableSlots(job.id);
+            if (fresh.data) {
+              setAvailableSlots(
+                filterEligibleInterviewSlotsForApplication(fresh.data, {
+                  submittedAt: (fresh as any).submissionDateIST || authoritativeSubmittedAt,
+                  jobPostingId: job.id,
+                }),
+              );
+            }
           } catch {}
         }
         return;
@@ -983,15 +1070,17 @@ export default function Step4Confirmation({
                 <p className="font-semibold text-slate-800 text-sm">Checking available interview slots...</p>
                 <p className="text-[11px] text-slate-400">Loading open schedules from the recruitment pool</p>
               </div>
-            ) : availableSlots.length === 0 ? (
+            ) : eligibleAvailableSlots.length === 0 ? (
               <div className="flex-1 p-8 text-center space-y-3 flex flex-col items-center justify-center">
                 <div className="w-12 h-12 rounded-full bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
                   <Calendar className="w-6 h-6" />
                 </div>
-                <div className="space-y-1">
-                  <p className="text-sm font-bold text-[#102a43]">No Slots Currently Available</p>
-                  <p className="text-xs text-[#627d98] leading-relaxed max-w-xs mx-auto">
-                    Interview slots for this position are being scheduled. You will be notified via WhatsApp once slots open.
+                <div className="space-y-1.5">
+                  <p className="text-sm font-bold text-[#102a43]">No Eligible Interview Slots Available</p>
+                  <p className="text-xs text-[#627d98] leading-relaxed max-w-sm mx-auto">
+                    Interviews can be booked from the day after your application submission date
+                    {earliestEligibleDateIST ? ` (${formatISTCalendarDateLabel(earliestEligibleDateIST)} IST onwards)` : ''},
+                    {' '}subject to slot availability. Please check again later or contact support if no future dates are open yet.
                   </p>
                 </div>
                 <button

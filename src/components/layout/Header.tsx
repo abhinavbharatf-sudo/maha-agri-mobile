@@ -258,10 +258,10 @@ const Header = () => {
 
             <div className="flex items-center gap-3 ml-auto">
               <Link
-                to="/contact"
-                className="hidden xl:flex items-center gap-2 px-6 py-1.5 bg-accent-saffron-500 text-primary-950 text-sm font-semibold rounded hover:bg-accent-saffron-400 transition-colors"
+                to="/district-partner/info"
+                className="hidden xl:inline-flex items-center gap-1.5 px-3 py-1 bg-accent-saffron-500 text-primary-950 text-xs font-bold rounded hover:bg-accent-saffron-400 transition-colors whitespace-nowrap shrink-0"
               >
-                Partner With Us
+                Become a District Partner
               </Link>
               <button
                 onClick={() => setMobileOpen(!mobileOpen)}
@@ -318,10 +318,10 @@ const Header = () => {
               ))}
               <div className="pt-4 mt-4 border-t border-primary-100">
                 <Link
-                  to="/contact"
+                  to="/district-partner/info"
                   className="block w-full text-center px-4 py-3 bg-primary-900 text-white rounded-lg font-medium"
                 >
-                  Partner With Us
+                  Become a District Partner
                 </Link>
               </div>
             </div>
