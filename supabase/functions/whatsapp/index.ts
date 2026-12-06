@@ -93,14 +93,16 @@ async function callWhatApiWebhook(payload: Record<string, any>) {
         throw new Error(errorMsg);
       }
 
-      if ([500, 502, 503, 504].includes(status)) {
-        console.warn(`[Retry ${attempt}/${maxRetries}] ${logInfo} | Server Error`);
+      if (status === 429 || [500, 502, 503, 504].includes(status)) {
+        const retryAfterSec = Number(response.headers.get("retry-after") || 0);
+        const waitMs = retryAfterSec > 0 ? Math.min(retryAfterSec * 1000, 10000) : 1000 * attempt;
+        console.warn(`[Retry ${attempt}/${maxRetries}] ${logInfo} | HTTP ${status}`);
         if (attempt <= maxRetries) {
-          await sleep(1000 * attempt); // Exponential backoff
+          await sleep(waitMs);
           continue;
         } else {
-          console.error(`[Failed] ${logInfo} | Error: Max retries exceeded`);
-          throw new Error("Max retries exceeded");
+          console.error(`[Failed] ${logInfo} | Error: Max retries exceeded (HTTP ${status})`);
+          throw new Error(status === 429 ? "Rate limit exceeded (429)" : "Max retries exceeded");
         }
       }
 
@@ -147,9 +149,9 @@ Deno.serve(async (req: Request) => {
     const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
     
     // ==========================================
-    // ACTION: generateOtp
+    // ACTION: generateOtp (also compatible with legacy alias sendOtp)
     // ==========================================
-    if (payload.action === "generateOtp") {
+    if (payload.action === "generateOtp" || payload.action === "sendOtp") {
       const phone = normalizeMobile(payload.phone);
       const clientIp = (req.headers.get("cf-connecting-ip") || req.headers.get("x-real-ip") || "").trim();
       
@@ -916,11 +918,22 @@ Deno.serve(async (req: Request) => {
         action: "sendInterviewInvitation",
       };
 
+      let webhookResp: any = null;
       try {
-        await callWhatApiWebhook(webhookPayload);
+        webhookResp = await callWhatApiWebhook(webhookPayload);
       } catch (webhookErr) {
         const errMsg = webhookErr instanceof Error ? webhookErr.message : String(webhookErr);
         console.error("[sendInterviewInvitation] WhatsApp delivery failed:", errMsg);
+        await serviceClient.from("whatsapp_message_logs").upsert({
+          idempotency_key: `invite_${rpcResult.invitation_id}`,
+          mobile_number: formattedPhone,
+          template_name: "interview_invitation",
+          variables: webhookPayload.data,
+          status: "failed",
+          failed: true,
+          error_message: errMsg,
+        }, { onConflict: "idempotency_key" });
+
         await serviceClient.rpc("rms_confirm_interview_invitation_delivery", {
           p_invitation_id: rpcResult.invitation_id,
           p_whatsapp_message_id: null,
@@ -931,18 +944,33 @@ Deno.serve(async (req: Request) => {
           success: false,
           code: "WHATSAPP_DELIVERY_FAILED",
           invitation_id: rpcResult.invitation_id,
-          error: "Failed to deliver WhatsApp Interview Invitation. Please retry.",
+          error: "Failed to deliver WhatsApp Interview Invitation. Automatic retry has been scheduled.",
         }), {
           status: 502,
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
       }
 
+      const providerMsgId = String(
+        webhookResp?.message_id || webhookResp?.id || webhookResp?.messages?.[0]?.id || ""
+      ).trim() || null;
+
+      await serviceClient.from("whatsapp_message_logs").upsert({
+        idempotency_key: `invite_${rpcResult.invitation_id}`,
+        mobile_number: formattedPhone,
+        template_name: "interview_invitation",
+        variables: webhookPayload.data,
+        message_id: providerMsgId,
+        status: "sent",
+        sent_at: new Date().toISOString(),
+        api_response: webhookResp || {},
+      }, { onConflict: "idempotency_key" });
+
       const { data: confirmResult, error: confirmError } = await serviceClient.rpc(
         "rms_confirm_interview_invitation_delivery",
         {
           p_invitation_id: rpcResult.invitation_id,
-          p_whatsapp_message_id: null,
+          p_whatsapp_message_id: providerMsgId,
           p_delivered: true,
           p_error: null,
         }
@@ -969,6 +997,188 @@ Deno.serve(async (req: Request) => {
         invitation_status: "sent",
         screening_status: "shortlisted",
       }), {
+        status: 200,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // ==========================================
+    // ACTION: processNotificationQueue
+    // Runs invitation approaching-expiry reminders, auto-resends, retry backoff & outbox dispatch
+    // ==========================================
+    if (payload.action === "processNotificationQueue") {
+      if (!supabaseUrl || !supabaseKey) {
+        return new Response(JSON.stringify({ success: false, error: "Server credentials missing." }), {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      const authHeader = req.headers.get("Authorization") || "";
+      const bearer = authHeader.replace(/^Bearer\s+/i, "").trim();
+      const serviceClient = createClient(supabaseUrl, supabaseKey, {
+        auth: { autoRefreshToken: false, persistSession: false },
+      });
+
+      let authorized = bearer === supabaseKey;
+      if (!authorized && bearer) {
+        const { data: uData } = await serviceClient.auth.getUser(bearer);
+        if (uData?.user?.id) {
+          const { data: prof } = await serviceClient
+            .from("profiles")
+            .select("is_active, role:rbac_roles(key)")
+            .eq("id", uData.user.id)
+            .maybeSingle();
+          const roleKey = (prof as any)?.role?.key;
+          authorized = Boolean(prof?.is_active && ["admin", "super_admin", "hr", "hr_manager"].includes(roleKey));
+        }
+      }
+      if (!authorized) {
+        return new Response(JSON.stringify({ success: false, error: "Unauthorized scheduler invocation." }), {
+          status: 403,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const batchSize = Math.min(50, Math.max(1, Number(payload.batchSize || 20)));
+      const { data: autoRes } = await serviceClient.rpc("rms_process_invitation_automation", {
+        p_reminder_hours_before: Number(payload.reminderHoursBefore || 24),
+        p_batch_limit: batchSize,
+      });
+
+      const { data: batchRes } = await serviceClient.rpc("rms_process_notification_batch", {
+        p_batch_size: batchSize,
+      });
+
+      const items = Array.isArray(batchRes?.items) ? batchRes.items : [];
+      let sentCount = 0;
+      let failedCount = 0;
+
+      for (const item of items) {
+        const phone = normalizeMobile(String(item.recipient_mobile || ""));
+        if (!phone || phone.length < 12) {
+          failedCount++;
+          await serviceClient.from("rms_notification_queue").update({
+            status: "failed",
+            delivery_status: "failed",
+            last_error: "Invalid recipient mobile number",
+            processed_at: new Date().toISOString(),
+          }).eq("id", item.queue_id);
+          continue;
+        }
+
+        const itemPayload = item.payload || {};
+        const vars = Object.values(itemPayload).filter(v => v !== null && v !== undefined).slice(0, 5);
+        const varsObj = vars.reduce((acc: any, val: any, i: number) => ({ ...acc, [`var${i + 1}`]: String(val) }), {});
+
+        try {
+          const resp = await callWhatApiWebhook({
+            phone,
+            number: phone,
+            template: item.template_key || item.event_key,
+            message: item.event_key,
+            type: "template",
+            data: itemPayload,
+            ...varsObj,
+            action: "processNotificationQueue",
+          });
+          const msgId = String(resp?.message_id || resp?.id || resp?.messages?.[0]?.id || "").trim() || null;
+          await serviceClient.from("rms_notification_queue").update({
+            status: "sent",
+            delivery_status: "sent",
+            provider_message_id: msgId,
+            sent_at: new Date().toISOString(),
+            processed_at: new Date().toISOString(),
+          }).eq("id", item.queue_id);
+          sentCount++;
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          await serviceClient.from("rms_notification_queue").update({
+            status: "failed",
+            delivery_status: "retry_scheduled",
+            last_error: errMsg,
+            next_retry_at: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+            processed_at: new Date().toISOString(),
+          }).eq("id", item.queue_id);
+          failedCount++;
+        }
+      }
+
+      return new Response(JSON.stringify({
+        success: true,
+        automation: autoRes || null,
+        dispatched: sentCount,
+        failed: failedCount,
+        claimed: items.length,
+      }), {
+        status: 200,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // ==========================================
+    // ACTION: deliveryWebhook
+    // Updates actual WhatsApp delivery status from provider callbacks
+    // ==========================================
+    if (payload.action === "deliveryWebhook") {
+      const expectedToken = (Deno.env.get("WHATSAPP_WEBHOOK_VERIFY_TOKEN") || Deno.env.get("WHATAPI_API_KEY") || "").trim();
+      const providedToken = (req.headers.get("x-webhook-token") || req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") || "").trim();
+      if (!expectedToken || !providedToken || providedToken !== expectedToken) {
+        return new Response(JSON.stringify({ success: false, error: "Invalid webhook token." }), {
+          status: 401,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const rawStatus = String(payload.status || "").toLowerCase();
+      const allowedStatuses = new Set(["queued", "sent", "delivered", "read", "failed", "retry_scheduled", "expired"]);
+      if (!allowedStatuses.has(rawStatus)) {
+        return new Response(JSON.stringify({ success: false, error: "Unsupported delivery status." }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const messageId = String(payload.message_id || payload.messageId || "").trim();
+      if (!messageId) {
+        return new Response(JSON.stringify({ success: false, error: "message_id is required." }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const serviceClient = createClient(supabaseUrl, supabaseKey, {
+        auth: { autoRefreshToken: false, persistSession: false },
+      });
+      const nowIso = new Date().toISOString();
+
+      await serviceClient.from("whatsapp_message_logs").update({
+        status: rawStatus === "retry_scheduled" ? "failed" : rawStatus,
+        delivered: rawStatus === "delivered" || rawStatus === "read",
+        read: rawStatus === "read",
+        failed: rawStatus === "failed",
+        delivered_at: rawStatus === "delivered" ? nowIso : undefined,
+        read_at: rawStatus === "read" ? nowIso : undefined,
+        error_message: payload.error || undefined,
+      }).eq("message_id", messageId);
+
+      await serviceClient.from("rms_notification_queue").update({
+        delivery_status: rawStatus,
+        delivered_at: rawStatus === "delivered" ? nowIso : undefined,
+        read_at: rawStatus === "read" ? nowIso : undefined,
+        last_error: payload.error || undefined,
+      }).eq("provider_message_id", messageId);
+
+      if (["sent", "delivered", "read", "failed", "retry_scheduled", "expired"].includes(rawStatus)) {
+        await serviceClient.from("rms_interview_invitations").update({
+          status: rawStatus,
+          delivered_at: rawStatus === "delivered" ? nowIso : undefined,
+          read_at: rawStatus === "read" ? nowIso : undefined,
+          delivery_error: payload.error || undefined,
+          updated_at: nowIso,
+        }).eq("whatsapp_message_id", messageId);
+      }
+
+      return new Response(JSON.stringify({ success: true, message_id: messageId, status: rawStatus }), {
         status: 200,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });

@@ -360,8 +360,10 @@ export default function InterviewSchedule() {
   const handleConfirmReschedule = async () => {
     if (!rescheduleBooking || !selectedRescheduleSlotId) return;
 
-    const count = rescheduleBooking.reschedule_count || 0;
     const isReattempt = Boolean(rescheduleBooking.is_reattempt);
+    const count = isReattempt
+      ? (rescheduleBooking.reattempt_reschedule_count || 0)
+      : (rescheduleBooking.reschedule_count || 0);
     const hoursRemaining = getHoursUntilSlot(rescheduleBooking.slot?.slot_date, rescheduleBooking.slot?.slot_time);
 
     const requiresAdminApproval = (isReattempt && count >= 1) || (!isReattempt && count >= 2) || (hoursRemaining < 24);
@@ -780,8 +782,9 @@ export default function InterviewSchedule() {
               evaluation: (booking as any).evaluation,
             });
 
-            // Position Name & Application Number
+            // Position Name, Candidate Name & Application Number
             const positionTitle = application?.job_posting?.title || slot?.job_posting?.title || 'Applied Position';
+            const candidateName = profile?.full_name?.trim() || 'Candidate';
             const applicationNumber = application?.application_number || null;
 
             // Slot details in IST
@@ -814,13 +817,22 @@ export default function InterviewSchedule() {
             const approvedNoShowReq = noShowRequests.find(
               ns => ns.booking_id === booking.id && ns.status === 'approved'
             );
+            const rejectedNoShowReq = noShowRequests.find(
+              ns => ns.booking_id === booking.id && ns.status === 'rejected'
+            );
+            const matchingNoShowReq = pendingNoShowReq || approvedNoShowReq || rejectedNoShowReq || noShowRequests.find(ns => ns.booking_id === booking.id);
 
-            // 15-day no-show countdown
+            // 15-calendar-day no-show countdown (prefer server expiry_date if available)
             const noShowDateStr = (booking as any).no_show_recorded_at || slot?.slot_date;
             const noShowDate = noShowDateStr ? new Date(noShowDateStr) : new Date();
             const daysSinceNoShow = Math.floor((Date.now() - noShowDate.getTime()) / (1000 * 60 * 60 * 24));
-            const daysRemainingNoShow = Math.max(0, 15 - daysSinceNoShow);
-            const isNoShowExpired = daysRemainingNoShow === 0 && !approvedNoShowReq && !pendingNoShowReq;
+            const daysRemainingNoShow = matchingNoShowReq?.expiry_date
+              ? Math.max(0, Math.ceil((new Date(matchingNoShowReq.expiry_date).getTime() - Date.now()) / (1000 * 60 * 60 * 24)))
+              : Math.max(0, 15 - daysSinceNoShow);
+            const isNoShowExpired =
+              (matchingNoShowReq?.status === 'expired' || daysRemainingNoShow === 0) &&
+              !approvedNoShowReq &&
+              !pendingNoShowReq;
 
             return (
               <div
@@ -836,6 +848,9 @@ export default function InterviewSchedule() {
                     <h3 className="text-base sm:text-lg font-extrabold text-[#102a43] leading-snug">
                       {positionTitle}
                     </h3>
+                    <p className="text-xs text-slate-500 font-medium mt-0.5">
+                      Candidate: <span className="text-slate-700 font-semibold">{candidateName}</span>
+                    </p>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
@@ -1107,14 +1122,21 @@ export default function InterviewSchedule() {
                         </p>
                       </div>
                     ) : approvedNoShowReq ? (
-                      <div className="p-2.5 bg-emerald-50 rounded-lg border border-emerald-200 space-y-1 text-emerald-950">
+                      <div className="p-2.5 bg-emerald-50 rounded-lg border border-emerald-200 space-y-1.5 text-emerald-950">
                         <p className="font-bold text-emerald-900 text-xs flex items-center gap-1.5">
                           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                           <span>Reattempt Approved by Committee</span>
                         </p>
                         <p className="text-[11px] text-emerald-800">
-                          The recruitment committee has approved your reattempt appeal. You may now reschedule and book a replacement interview slot below (1 self-reschedule allowance applies).
+                          The recruitment committee has approved your reattempt appeal. Select a new LIVE slot in &ldquo;Applications Awaiting Slot Reservation&rdquo; below (1 self-reschedule allowance applies to the reattempt booking).
                         </p>
+                      </div>
+                    ) : rejectedNoShowReq ? (
+                      <div className="p-2.5 bg-rose-100/70 rounded-lg border border-rose-300 space-y-1 text-rose-950">
+                        <p className="font-bold text-rose-900 text-xs">Committee Rejected Reattempt Appeal</p>
+                        {rejectedNoShowReq.review_notes && (
+                          <p className="text-[11px] text-rose-800">Committee Remarks: {rejectedNoShowReq.review_notes}</p>
+                        )}
                       </div>
                     ) : isNoShowExpired ? (
                       <p className="text-[11px] text-rose-800 font-medium">
@@ -1153,16 +1175,25 @@ export default function InterviewSchedule() {
 
                 {/* ── CARD FOOTER ACTIONS ── */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-                  <div className="text-[11px] text-slate-500 font-medium">
-                    {booking.reschedule_count > 0 ? (
-                      <span>Rescheduled: <strong>{booking.reschedule_count}</strong> {booking.reschedule_count === 1 ? 'time' : 'times'}</span>
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 font-medium">
+                    {booking.is_reattempt ? (
+                      <span>
+                        Reattempt Self-Reschedules: <strong>{booking.reattempt_reschedule_count || 0}/1</strong>
+                      </span>
                     ) : (
-                      <span>Initial Booking Confirmed</span>
+                      <span>
+                        Self-Reschedules Used: <strong>{booking.reschedule_count || 0}/2</strong>
+                      </span>
+                    )}
+                    {(booking.no_show_count || 0) > 0 && (
+                      <span className="text-rose-700 font-semibold">
+                        No-Show Count: {booking.no_show_count}
+                      </span>
                     )}
                   </div>
 
-                  {/* Reschedule Button: Blocked for past interviews unless reattempt is approved */}
-                  {((!isPastGrace && booking.attendance_status === 'booked') || approvedNoShowReq) && !pendingReschedule && (
+                  {/* Reschedule Button (Only on active booked slot; no candidate Cancel button) */}
+                  {!isPastGrace && booking.attendance_status === 'booked' && !pendingReschedule && (
                     <button
                       type="button"
                       onClick={() => openRescheduleModal(booking)}
@@ -1170,6 +1201,17 @@ export default function InterviewSchedule() {
                     >
                       <RefreshCw className="w-3 h-3 text-slate-500" />
                       <span>Reschedule Interview</span>
+                    </button>
+                  )}
+
+                  {approvedNoShowReq && slotsByApp[booking.application_id] && (
+                    <button
+                      type="button"
+                      onClick={() => document.getElementById('awaiting-slot-reservation')?.scrollIntoView({ behavior: 'smooth' })}
+                      className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      <span>Book Reattempt LIVE Slot Below</span>
                     </button>
                   )}
                 </div>
@@ -1181,7 +1223,7 @@ export default function InterviewSchedule() {
 
       {/* ── 5. AVAILABLE SLOTS FOR UNBOOKED APPLICATIONS ─────────────────── */}
       {Object.keys(slotsByApp).length > 0 && (
-        <div className="space-y-4 pt-4 border-t border-slate-200">
+        <div id="awaiting-slot-reservation" className="space-y-4 pt-4 border-t border-slate-200 scroll-mt-6">
           <h2 className="text-xs sm:text-sm font-extrabold uppercase tracking-wide text-slate-700 flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-emerald-600" />
             <span>Applications Awaiting Slot Reservation</span>
@@ -1258,8 +1300,10 @@ export default function InterviewSchedule() {
 
       {/* ── 7. RESCHEDULE MODAL (COMPACT, RESPONSIVE, POSITION-AWARE) ─────── */}
       {rescheduleBooking && (() => {
-        const count = rescheduleBooking.reschedule_count || 0;
         const isReattempt = Boolean(rescheduleBooking.is_reattempt);
+        const count = isReattempt
+          ? (rescheduleBooking.reattempt_reschedule_count || 0)
+          : (rescheduleBooking.reschedule_count || 0);
         const hoursRemaining = getHoursUntilSlot(rescheduleBooking.slot?.slot_date, rescheduleBooking.slot?.slot_time);
 
         const requiresAdminApproval = (isReattempt && count >= 1) || (!isReattempt && count >= 2) || (hoursRemaining < 24);

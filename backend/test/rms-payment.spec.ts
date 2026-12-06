@@ -69,6 +69,22 @@ describe('RmsPaymentService — Careers Online Payment Workflow', () => {
         mobile: '9822099999',
         onboarding_payment_status: null,
       },
+      'app-exempted': {
+        id: 'app-exempted',
+        application_number: 'ABF-APP-000104',
+        status: 'submitted',
+        candidate_id: 'cand-uuid-1',
+        candidate_user_id: USER_1,
+        job_posting_id: 'job-paid-1',
+        job_title: 'Taluka Agricultural Assistant',
+        fee_amount: 500,
+        app_fee: 500,
+        onb_fee: 0,
+        fee_exempted: true,
+        full_name: 'Aniket Deshmukh',
+        mobile: '9822012345',
+        onboarding_payment_status: null,
+      },
     };
 
     mockPrisma = {
@@ -77,7 +93,20 @@ describe('RmsPaymentService — Careers Online Payment Workflow', () => {
       $queryRawUnsafe: jest.fn().mockImplementation((query: string, ...args: any[]) => {
         if (query.includes('FROM public.rms_applications a') && query.includes('JOIN public.rms_job_postings j')) {
           const row = appRows[args[0]];
-          return Promise.resolve(row ? [{ ...row }] : []);
+          return Promise.resolve(
+            row ? [{ ...row, app_fee: row.app_fee ?? row.fee_amount, onb_fee: row.onb_fee ?? 0 }] : [],
+          );
+        }
+        if (query.includes('FROM public.profiles p') && query.includes('JOIN public.rbac_roles r')) {
+          return Promise.resolve(args[0] === USER_1 ? [{ key: 'admin' }] : []);
+        }
+        if (query.includes('FROM public.rms_applications a') && query.includes('JOIN public.rms_candidate_profiles cp')) {
+          const row = appRows[args[0]];
+          return Promise.resolve(row ? [{ application_number: row.application_number, full_name: row.full_name, mobile: row.mobile, amount: row.fee_amount }] : []);
+        }
+        if (query.includes('FROM public.rms_payments WHERE gateway_order_id = $1 LIMIT 1')) {
+          const match = paymentsRows.find((p) => p.gateway_order_id === args[0]);
+          return Promise.resolve(match ? [match] : []);
         }
         if (query.includes("status IN ('success', 'waived')")) {
           const [appId, paymentType] = args;
@@ -341,6 +370,102 @@ describe('RmsPaymentService — Careers Online Payment Workflow', () => {
       expect(res2.message).toContain('idempotent');
       // Must not re-trigger database state mutations on duplicate
       expect(mockPrisma.$executeRawUnsafe.mock.calls.length).toBe(executeCountAfterFirst);
+    });
+
+    it('rejects order creation for fee-exempted applications', async () => {
+      await expect(
+        rmsPaymentService.createOrder({
+          applicationId: 'app-exempted',
+          authUserId: USER_1,
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('processes payment.failed and refund.processed webhooks and supports cold webhook phone recovery', async () => {
+      const order = await rmsPaymentService.createOrder({
+        applicationId: 'app-paid-1',
+        authUserId: USER_1,
+      });
+
+      // Simulate server cold restart losing in-memory map
+      rmsPaymentService.resetTestingStore();
+
+      const failedPayload = {
+        event: 'payment.failed',
+        payload: {
+          payment: {
+            entity: {
+              id: 'pay_fail_01',
+              order_id: order.orderId,
+              error_description: 'Insufficient funds',
+              notes: { application_id: 'app-paid-1' },
+            },
+          },
+        },
+      };
+      const failBody = JSON.stringify(failedPayload);
+      const failSig = crypto.createHmac('sha256', TEST_SECRET).update(failBody).digest('hex');
+      const failRes: any = await rmsPaymentService.handleWebhook(
+        failedPayload,
+        { 'x-razorpay-signature': failSig },
+        failBody,
+      );
+      expect(failRes.paymentStatus).toBe('failed');
+
+      // Capture via webhook on cold store -> looks up candidate mobile from PostgreSQL
+      paymentsRows[0].status = 'initiated';
+      const capPayload = {
+        event: 'payment.captured',
+        payload: {
+          payment: {
+            entity: {
+              id: 'pay_cold_cap_01',
+              order_id: order.orderId,
+              notes: { application_id: 'app-paid-1' },
+            },
+          },
+        },
+      };
+      const capBody = JSON.stringify(capPayload);
+      const capSig = crypto.createHmac('sha256', TEST_SECRET).update(capBody).digest('hex');
+      const capRes: any = await rmsPaymentService.handleWebhook(
+        capPayload,
+        { 'x-razorpay-signature': capSig },
+        capBody,
+      );
+      expect(capRes.success).toBe(true);
+      expect(capRes.paymentId).toBe('pay_cold_cap_01');
+
+      const refPayload = {
+        event: 'refund.processed',
+        payload: { refund: { entity: { id: 'rfnd_01', payment_id: 'pay_cold_cap_01' } } },
+      };
+      const refBody = JSON.stringify(refPayload);
+      const refSig = crypto.createHmac('sha256', TEST_SECRET).update(refBody).digest('hex');
+      const refRes: any = await rmsPaymentService.handleWebhook(
+        refPayload,
+        { 'x-razorpay-signature': refSig },
+        refBody,
+      );
+      expect(refRes.paymentStatus).toBe('refunded');
+    });
+
+    it('enforces RBAC on Admin waivePayment and records audit trail', async () => {
+      await expect(
+        rmsPaymentService.waivePayment({
+          applicationId: 'app-paid-1',
+          reason: 'Category waiver',
+          authUserId: ATTACKER_USER,
+        }),
+      ).rejects.toThrow(ForbiddenException);
+
+      const waiveRes = await rmsPaymentService.waivePayment({
+        applicationId: 'app-paid-1',
+        reason: 'SC/ST Category Fee Waiver',
+        authUserId: USER_1,
+      });
+      expect(waiveRes.success).toBe(true);
+      expect(waiveRes.status).toBe('waived');
     });
   });
 });

@@ -9,11 +9,15 @@ import { determineHighestQualificationIndex } from '../portal/types';
 import {
   listApplicationsForHR, listAllJobs, archiveApplication,
   restoreApplication, trashApplication, restoreTrashApplication,
-  permanentlyDeleteApplication
+  permanentlyDeleteApplication, switchCandidateWorkflowMode,
+  previewRecruitmentModeMigration, changeJobRecruitmentMode, type RecruitmentModeMigrationPreview,
 } from '../lib/api';
-import type { RmsApplicationWithDetails, ApplicationStatus, RmsJobPosting } from '../lib/types';
+import type {
+  RmsApplicationWithDetails, ApplicationStatus, RmsJobPosting,
+  InterviewWorkflowMode, RecruitmentModeSwitchReasonCode,
+} from '../lib/types';
 import ApplicationStatusBadge from '../components/ApplicationStatusBadge';
-import { APPLICATION_STATUS_CONFIG, MAHARASHTRA_DISTRICTS } from '../lib/constants';
+import { APPLICATION_STATUS_CONFIG, MAHARASHTRA_DISTRICTS, RECRUITMENT_MODE_SWITCH_REASONS } from '../lib/constants';
 import HRCandidateProfile from './HRCandidateProfile';
 import { supabase } from '../../lib/supabase/client';
 import { useAuth } from '../../lib/auth/AuthContext';
@@ -47,6 +51,7 @@ export default function HRApplications() {
   type ScreeningQueueFilter =
     | 'all'
     | 'pending_review'
+    | 'on_hold'
     | 'more_info_requested'
     | 'info_submitted'
     | 'shortlisted_invite_pending'
@@ -54,6 +59,22 @@ export default function HRApplications() {
     | 'invite_expired'
     | 'screening_rejected';
   const [screeningQueue, setScreeningQueue] = useState<ScreeningQueueFilter>('all');
+
+  // Bulk Override & Job Migration state
+  const [selectedAppIds, setSelectedAppIds] = useState<string[]>([]);
+  const [bulkOverrideTarget, setBulkOverrideTarget] = useState<InterviewWorkflowMode>('direct_interview');
+  const [bulkOverrideReason, setBulkOverrideReason] = useState('');
+  const [bulkOverrideInviteHandling, setBulkOverrideInviteHandling] = useState<'keep' | 'revoke'>('revoke');
+  const [runningBulkOverride, setRunningBulkOverride] = useState(false);
+  const [showJobMigrationModal, setShowJobMigrationModal] = useState(false);
+  const [migJobId, setMigJobId] = useState('');
+  const [migTargetMode, setMigTargetMode] = useState<InterviewWorkflowMode>('hr_screening');
+  const [migReasonCode, setMigReasonCode] = useState<RecruitmentModeSwitchReasonCode | ''>('');
+  const [migRemarks, setMigRemarks] = useState('');
+  const [migIncludeInvited, setMigIncludeInvited] = useState(false);
+  const [migPreview, setMigPreview] = useState<RecruitmentModeMigrationPreview | null>(null);
+  const [loadingMigPreview, setLoadingMigPreview] = useState(false);
+  const [runningMig, setRunningMig] = useState(false);
 
   // Tab counts
   const [tabCounts, setTabCounts] = useState<{ active: number; archived: number; trash: number }>({
@@ -162,6 +183,8 @@ export default function HRApplications() {
     switch (queue) {
       case 'pending_review':
         return app.effective_workflow_mode === 'hr_screening' && scr === 'pending_review';
+      case 'on_hold':
+        return scr === 'on_hold';
       case 'more_info_requested':
         return scr === 'more_info_requested';
       case 'info_submitted':
@@ -420,6 +443,23 @@ export default function HRApplications() {
           </span>
         </div>
 
+        {viewTab === 'active' && isAdmin && (
+          <button
+            type="button"
+            onClick={() => {
+              setMigJobId(jobFilter || jobs[0]?.id || '');
+              setMigPreview(null);
+              setMigReasonCode('');
+              setMigRemarks('');
+              setMigIncludeInvited(false);
+              setShowJobMigrationModal(true);
+            }}
+            className="flex items-center gap-2 px-3.5 py-2 bg-indigo-50 border border-indigo-200 text-indigo-800 hover:bg-indigo-100 rounded-xl text-sm font-semibold transition-all shadow-2xs"
+          >
+            <span>Bulk Mode Migration</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={handleExportCSV}
@@ -432,12 +472,78 @@ export default function HRApplications() {
         </button>
       </div>
 
-      {/* 8-Pill HR Screening & Invitation Queue Filter Bar */}
+      {/* Bulk Individual Override Action Bar */}
+      {viewTab === 'active' && isAdmin && selectedAppIds.length > 0 && (
+        <div className="bg-indigo-950 text-white rounded-xl p-3 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+          <div className="text-xs font-semibold">
+            <strong>{selectedAppIds.length}</strong> application{selectedAppIds.length === 1 ? '' : 's'} selected for bulk workflow override
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={bulkOverrideTarget}
+              onChange={e => setBulkOverrideTarget(e.target.value as InterviewWorkflowMode)}
+              className="text-xs rounded-lg px-2.5 py-1.5 bg-indigo-900 border border-indigo-700 text-white"
+            >
+              <option value="direct_interview">Switch to Mode A (Direct Interview)</option>
+              <option value="hr_screening">Switch to Mode B (HR Screening)</option>
+            </select>
+            <input
+              type="text"
+              value={bulkOverrideReason}
+              onChange={e => setBulkOverrideReason(e.target.value)}
+              placeholder="Mandatory audit reason..."
+              className="text-xs rounded-lg px-2.5 py-1.5 bg-white text-primary-900 w-52"
+            />
+            {bulkOverrideTarget === 'direct_interview' && (
+              <select
+                value={bulkOverrideInviteHandling}
+                onChange={e => setBulkOverrideInviteHandling(e.target.value as 'keep' | 'revoke')}
+                className="text-xs rounded-lg px-2 py-1.5 bg-indigo-900 border border-indigo-700 text-white"
+              >
+                <option value="revoke">Revoke active invites</option>
+                <option value="keep">Keep active invites</option>
+              </select>
+            )}
+            <button
+              type="button"
+              disabled={runningBulkOverride || !bulkOverrideReason.trim()}
+              onClick={async () => {
+                setRunningBulkOverride(true);
+                let ok = 0;
+                let failed = 0;
+                for (const appId of selectedAppIds) {
+                  const res = await switchCandidateWorkflowMode(appId, bulkOverrideTarget, bulkOverrideReason.trim(), bulkOverrideInviteHandling);
+                  if (res.error) failed++;
+                  else ok++;
+                }
+                setRunningBulkOverride(false);
+                setSelectedAppIds([]);
+                setBulkOverrideReason('');
+                showToast(`Bulk override completed: ${ok} updated${failed ? `, ${failed} skipped/failed` : ''}.`, failed > 0 && ok === 0 ? 'error' : 'success');
+                load();
+              }}
+              className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold disabled:opacity-50"
+            >
+              {runningBulkOverride ? 'Applying...' : 'Apply Override'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedAppIds([])}
+              className="px-2.5 py-1.5 rounded-lg bg-indigo-800 hover:bg-indigo-700 text-xs"
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* HR Screening & Invitation Queue Filter Bar */}
       {viewTab === 'active' && (
         <div className="flex flex-wrap gap-1.5 bg-white border border-primary-100 rounded-xl p-2 shadow-2xs">
           {([
             { id: 'all', label: 'All Applications' },
             { id: 'pending_review', label: 'Pending Screening' },
+            { id: 'on_hold', label: 'On Hold' },
             { id: 'more_info_requested', label: 'Info Requested' },
             { id: 'info_submitted', label: 'Info Submitted' },
             { id: 'shortlisted_invite_pending', label: 'Shortlisted (Invite Pending)' },
@@ -589,6 +695,19 @@ export default function HRApplications() {
                 } hover:shadow-sm`}
               >
                 <div className="flex flex-wrap items-center gap-3 p-4">
+                  {viewTab === 'active' && isAdmin && (
+                    <input
+                      type="checkbox"
+                      aria-label={`Select application ${app.application_number}`}
+                      checked={selectedAppIds.includes(app.id)}
+                      onChange={e => {
+                        setSelectedAppIds(prev =>
+                          e.target.checked ? [...prev, app.id] : prev.filter(id => id !== app.id)
+                        );
+                      }}
+                      className="rounded border-primary-300 text-indigo-600 shrink-0"
+                    />
+                  )}
                   {/* Main info */}
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 mb-1.5 flex-wrap">
@@ -610,12 +729,39 @@ export default function HRApplications() {
                       </span>
 
                       {app.effective_workflow_mode === 'hr_screening' && app.screening_status && app.screening_status !== 'not_required' && (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+                        <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                          app.screening_status === 'on_hold'
+                            ? 'bg-amber-50 text-amber-800 border-amber-200'
+                            : 'bg-slate-100 text-slate-700 border-slate-200'
+                        }`}>
                           {app.screening_status.replace(/_/g, ' ')}
                           {app.interview_invitation_status === 'sent' ? ' · Invited' : ''}
                           {app.interview_invitation_status === 'expired' ? ' · Expired' : ''}
                         </span>
                       )}
+
+                      {(() => {
+                        const feeAmt = Number(app.job_posting?.application_fee_amount ?? 0);
+                        if ((app as any).fee_exempted) {
+                          return (
+                            <span className="inline-flex items-center text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-50 text-purple-800 border border-purple-200">
+                              Fee Waived
+                            </span>
+                          );
+                        }
+                        if (feeAmt <= 0 || app.application_type_snapshot === 'free') {
+                          return (
+                            <span className="inline-flex items-center text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              Free
+                            </span>
+                          );
+                        }
+                        return (
+                          <span className="inline-flex items-center text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                            Fee ₹{feeAmt.toLocaleString('en-IN')}
+                          </span>
+                        );
+                      })()}
 
                       {viewTab === 'archived' && (
                         <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
@@ -890,6 +1036,145 @@ export default function HRApplications() {
                   {confirmModal.action === 'trash' && (actionProcessing ? 'Moving to Trash...' : 'Move to Trash')}
                   {confirmModal.action === 'restore_trash' && (actionProcessing ? 'Restoring...' : 'Restore Application')}
                   {confirmModal.action === 'delete' && (actionProcessing ? 'Deleting...' : 'Permanently Delete')}
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Hybrid Job Bulk Mode Migration Modal */}
+      <AnimatePresence>
+        {showJobMigrationModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-primary-100 space-y-4"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold text-primary-900">Hybrid Job Workflow Migration</h3>
+                  <p className="text-xs text-primary-500 mt-0.5">Preview and migrate eligible unbooked applicants safely with batch audit ID.</p>
+                </div>
+                <button type="button" onClick={() => setShowJobMigrationModal(false)} className="p-1 rounded-lg hover:bg-primary-50 text-primary-400">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold text-primary-800 mb-1">Job Posting</label>
+                    <select
+                      value={migJobId}
+                      onChange={e => { setMigJobId(e.target.value); setMigPreview(null); }}
+                      className="w-full border border-primary-200 rounded-lg px-2.5 py-2 bg-white text-primary-900"
+                    >
+                      {jobs.map(j => <option key={j.id} value={j.id}>{j.title}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-primary-800 mb-1">Target Mode</label>
+                    <select
+                      value={migTargetMode}
+                      onChange={e => { setMigTargetMode(e.target.value as InterviewWorkflowMode); setMigPreview(null); }}
+                      className="w-full border border-primary-200 rounded-lg px-2.5 py-2 bg-white text-primary-900"
+                    >
+                      <option value="direct_interview">Mode A: Direct Interview</option>
+                      <option value="hr_screening">Mode B: HR Screening</option>
+                    </select>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={!migJobId || loadingMigPreview}
+                  onClick={async () => {
+                    setLoadingMigPreview(true);
+                    const res = await previewRecruitmentModeMigration(migJobId, migTargetMode);
+                    setLoadingMigPreview(false);
+                    if (res.error) showToast(res.error, 'error');
+                    else setMigPreview(res.data);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-primary-900 font-bold border border-primary-200"
+                >
+                  {loadingMigPreview ? 'Calculating Impact...' : 'Preview Eligible Impact'}
+                </button>
+
+                {migPreview && (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-primary-200 space-y-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      <div><span className="text-primary-500 block">Eligible Unbooked</span><strong className="text-emerald-800">{migPreview.eligible_unbooked}</strong></div>
+                      <div><span className="text-primary-500 block">Already Booked</span><strong>{migPreview.already_booked_excluded}</strong></div>
+                      <div><span className="text-primary-500 block">Invited &amp; Unbooked</span><strong className="text-purple-800">{migPreview.invited_unbooked}</strong></div>
+                      <div><span className="text-primary-500 block">Pending Payment</span><strong className="text-amber-800">{migPreview.pending_transactions}</strong></div>
+                      <div><span className="text-primary-500 block">Rejected / On Hold</span><strong className="text-rose-800">{migPreview.rejected_excluded + migPreview.on_hold_excluded}</strong></div>
+                      <div><span className="text-primary-500 block">Paid/Waived : Free</span><strong>{migPreview.payment_summary.paid_or_waived} : {migPreview.payment_summary.free_applicants}</strong></div>
+                    </div>
+                    {migPreview.invited_unbooked > 0 && (
+                      <label className="flex items-start gap-2 p-2 rounded bg-purple-50 border border-purple-200 cursor-pointer text-[11px] text-purple-950">
+                        <input type="checkbox" checked={migIncludeInvited} onChange={e => setMigIncludeInvited(e.target.checked)} className="mt-0.5" />
+                        <span>Include {migPreview.invited_unbooked} Invited but Unbooked candidates in migration</span>
+                      </label>
+                    )}
+                  </div>
+                )}
+
+                <div>
+                  <label className="block font-bold text-primary-800 mb-1">Mandatory Audit Reason *</label>
+                  <select
+                    value={migReasonCode}
+                    onChange={e => setMigReasonCode(e.target.value as RecruitmentModeSwitchReasonCode | '')}
+                    className="w-full border border-primary-200 rounded-lg px-2.5 py-2 bg-white text-primary-900"
+                  >
+                    <option value="">Select Reason</option>
+                    {RECRUITMENT_MODE_SWITCH_REASONS.map(r => <option key={r.code} value={r.code}>{r.label}</option>)}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-primary-800 mb-1">Additional Remarks {migReasonCode === 'other' ? '*' : '(Optional)'}</label>
+                  <textarea
+                    rows={2}
+                    value={migRemarks}
+                    onChange={e => setMigRemarks(e.target.value)}
+                    placeholder="Audit notes for batch migration..."
+                    className="w-full border border-primary-200 rounded-lg px-2.5 py-2 bg-white"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setShowJobMigrationModal(false)} className="px-4 py-2 text-xs font-semibold text-primary-700 border border-primary-200 rounded-xl">
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={runningMig || !migJobId || !migReasonCode || (migReasonCode === 'other' && !migRemarks.trim())}
+                  onClick={async () => {
+                    setRunningMig(true);
+                    const res = await changeJobRecruitmentMode(
+                      migJobId,
+                      migTargetMode,
+                      'new_and_eligible_unprocessed',
+                      migReasonCode,
+                      migRemarks.trim() || undefined,
+                      migIncludeInvited,
+                    );
+                    setRunningMig(false);
+                    if (res.error) {
+                      showToast(res.error, 'error');
+                    } else {
+                      setShowJobMigrationModal(false);
+                      showToast(`Job mode migrated cleanly (${res.data?.affected_applications ?? 0} applications updated).`);
+                      load();
+                    }
+                  }}
+                  className="px-4 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl disabled:opacity-50"
+                >
+                  {runningMig ? 'Migrating...' : 'Execute Hybrid Migration'}
                 </button>
               </div>
             </motion.div>

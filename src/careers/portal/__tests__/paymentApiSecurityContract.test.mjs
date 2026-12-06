@@ -2,9 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 
 function readRel(relPath) {
-  return fs.readFileSync(path.resolve(relPath), 'utf8');
+  return fs.readFileSync(path.resolve(projectRoot, relPath), 'utf8');
 }
 
 const controllerSrc = readRel('backend/src/modules/integration/controllers/rms-payment.controller.ts');
@@ -15,8 +18,9 @@ const step4Src = readRel('src/careers/portal/steps/Step4Confirmation.tsx');
 const lettersSrc = readRel('src/careers/dashboard/AppointmentLetters.tsx');
 
 test('RMS Payment Controller enforces per-route JWT guard on /orders and /verify while keeping /webhooks HMAC-only', () => {
-  assert.ok(controllerSrc.includes("@Post('orders')\n  @UseGuards(SupabaseJwtAuthGuard)"));
-  assert.ok(controllerSrc.includes("@Post('verify')\n  @UseGuards(SupabaseJwtAuthGuard)"));
+  const normalizedController = controllerSrc.replace(/\r\n/g, '\n');
+  assert.ok(normalizedController.includes("@Post('orders')\n  @UseGuards(SupabaseJwtAuthGuard)"));
+  assert.ok(normalizedController.includes("@Post('verify')\n  @UseGuards(SupabaseJwtAuthGuard)"));
   // Ensure class-level @UseGuards does not block Razorpay webhooks
   const controllerDeclIdx = controllerSrc.indexOf("@Controller('api/v1/integration/rms/payment')");
   const exportClassIdx = controllerSrc.indexOf('export class RmsPaymentController');

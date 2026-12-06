@@ -164,6 +164,18 @@ export function isInterviewBookingUnlockedForApplication(
     };
   }
 
+  if (application?.status === 'no_show') {
+    return {
+      unlocked: false,
+      mode,
+      screeningStatus,
+      invitationStatus,
+      isExpired,
+      expiresAt,
+      reason: 'Previous interview was marked as No-Show. Submit an appeal within 15 calendar days for Committee reattempt authorization.',
+    };
+  }
+
   if (screeningStatus === 'rejected') {
     return {
       unlocked: false,
@@ -173,6 +185,18 @@ export function isInterviewBookingUnlockedForApplication(
       isExpired,
       expiresAt,
       reason: 'Your application was not shortlisted during HR application screening.',
+    };
+  }
+
+  if (mode === 'hr_screening' && screeningStatus === 'on_hold') {
+    return {
+      unlocked: false,
+      mode,
+      screeningStatus,
+      invitationStatus,
+      isExpired,
+      expiresAt,
+      reason: 'Your application is currently On Hold under screening committee review.',
     };
   }
 
@@ -326,7 +350,6 @@ export function evaluateApplicationRecruitmentJourney(
   const { application: app, payments = [], interviewBooking, documents = [], appointmentLetters = [], trainingAllocation } = ctx;
 
   const job = app.job_posting;
-  const isFreeJob = Number(job?.application_fee_amount ?? 0) === 0;
 
   // Filter application-specific records
   const appPayments = payments.filter(p => p.application_id === app.id);
@@ -338,9 +361,25 @@ export function evaluateApplicationRecruitmentJourney(
     (appLetters.length > 0 && appLetters[0].letter_type !== 'final' ? appLetters[0] : null);
   const finalLetter = appLetters.find(l => l.letter_type === 'final');
 
-  // Distinguish payment types
-  const appFeePayment = appPayments.find(p => p.payment_type === 'application_fee');
+  // Distinguish payment types (prefer newest / most authoritative record)
+  const appFeePayments = appPayments.filter(p => p.payment_type === 'application_fee');
+  const appFeePayment =
+    appFeePayments.find(p => p.status === 'success' || p.status === 'waived') ||
+    appFeePayments.find(p => p.status === 'initiated') ||
+    appFeePayments.find(p => p.status === 'pending') ||
+    appFeePayments[0];
   const onboardingFeePayment = appPayments.find(p => p.payment_type === 'onboarding_fee');
+
+  const resolvedFeeAmount =
+    Number(job?.application_fee_amount ?? 0) > 0
+      ? Number(job?.application_fee_amount ?? 0)
+      : app.application_type_snapshot === 'paid' && Number(appFeePayment?.amount ?? 0) > 0
+      ? Number(appFeePayment?.amount ?? 0)
+      : 0;
+  const isFreeJob =
+    app.application_type_snapshot === 'free' ||
+    (resolvedFeeAmount === 0 &&
+      !(app.application_type_snapshot === 'paid' && (app.status === 'payment_pending' || app.status === 'payment_failed')));
 
   // Helper to determine if payment is successful/waived
   const isPaymentSuccess = (p?: any) => {
@@ -373,48 +412,84 @@ export function evaluateApplicationRecruitmentJourney(
   };
 
   // ─────────────────────────────────────────────────────────────────────────────
-  // STAGE 2: Application Payment
+  // STAGE 2: Application Fee Payment
   // ─────────────────────────────────────────────────────────────────────────────
+  const isFeeWaived = Boolean(app.fee_exempted) || appFeePayment?.status === 'waived';
+  const isVerificationPending = appFeePayment?.status === 'initiated';
+  const isFeeFailed = appFeePayment?.status === 'failed' || app.status === 'payment_failed';
+
   let stage2State: StageProgressState = 'pending';
   let stage2LockReason: string | undefined;
 
   if (stage1State !== 'completed') {
     stage2State = 'locked';
     stage2LockReason = PREREQUISITE_LOCK_MESSAGES.application_payment;
+  } else if (isFeeWaived) {
+    stage2State = 'completed';
   } else if (isFreeJob) {
     stage2State = 'not_applicable';
+  } else if (isPaymentSuccess(appFeePayment)) {
+    stage2State = 'completed';
+  } else if (isVerificationPending) {
+    stage2State = 'in_progress';
   } else {
-    const isPaid = isPaymentSuccess(appFeePayment);
-    if (isPaid) {
-      stage2State = 'completed';
-    } else if (appFeePayment?.status === 'failed') {
-      stage2State = 'action_required';
-    } else {
-      stage2State = 'action_required';
-    }
+    stage2State = 'action_required';
   }
 
   const stage2IsLocked = stage2State === 'locked';
+  const paidAmountDisplay = Number(appFeePayment?.amount ?? job?.application_fee_amount ?? 0).toLocaleString('en-IN');
+  const stage2StatusBadge = stage2IsLocked
+    ? 'Locked'
+    : isFeeWaived
+    ? 'Application Fee Waived'
+    : isFreeJob
+    ? 'No Application Fee'
+    : stage2State === 'completed'
+    ? 'Payment Successful'
+    : isVerificationPending
+    ? 'Payment Verification Pending'
+    : isFeeFailed
+    ? 'Payment Failed'
+    : 'Payment Pending';
+
+  const stage2Description = stage2IsLocked
+    ? PREREQUISITE_LOCK_MESSAGES.application_payment
+    : isFeeWaived
+    ? (app.fee_exemption_reason
+        ? `Application Fee Waived (${app.fee_exemption_reason}).`
+        : 'Application Fee Waived by administrative / category exemption.')
+    : isFreeJob
+    ? 'No application fee is required for this position.'
+    : stage2State === 'completed'
+    ? `Payment of ₹${paidAmountDisplay} successful${appFeePayment?.gateway_payment_id ? ` · Ref: ${appFeePayment.gateway_payment_id}` : ''}${appFeePayment?.completed_at ? ` · Paid on ${formatRecruitmentDate(appFeePayment.completed_at)}` : ''}.`
+    : isVerificationPending
+    ? 'Your payment transaction is currently awaiting gateway verification confirmation.'
+    : isFeeFailed
+    ? `Last payment attempt of ₹${paidAmountDisplay} failed. Please retry your application fee payment.`
+    : `Application fee of ₹${resolvedFeeAmount.toLocaleString('en-IN')} is pending.`;
+
   const stage2: RecruitmentStageInfo = {
     id: 'application_payment',
     order: 2,
-    title: 'Application Payment',
-    shortTitle: 'App Fee',
-    description: isFreeJob
-      ? 'Application fee is exempt for this position.'
-      : stage2State === 'completed'
-      ? `Payment of ₹${appFeePayment?.amount ?? job?.application_fee_amount} successfully completed.`
-      : stage2IsLocked
-      ? PREREQUISITE_LOCK_MESSAGES.application_payment
-      : `Application fee of ₹${job?.application_fee_amount ?? 0} is required.`,
+    title: 'Application Fee Payment',
+    shortTitle: 'Fee Payment',
+    description: stage2Description,
     state: stage2State,
-    statusBadge: isFreeJob ? 'Exempt' : stage2State === 'completed' ? 'Paid' : stage2IsLocked ? 'Locked' : 'Payment Required',
+    statusBadge: stage2StatusBadge,
     isLocked: stage2IsLocked,
     lockReason: stage2LockReason,
     prerequisiteId: 'application_submitted',
     actionUrl: stage2State === 'action_required' ? '/candidate/payments' : undefined,
-    actionLabel: stage2State === 'action_required' ? `Pay Fee (₹${job?.application_fee_amount ?? 0})` : undefined,
-    relevantDate: appFeePayment?.completed_at,
+    actionLabel: stage2State === 'action_required'
+      ? (isFeeFailed ? 'Retry Payment' : `Pay Fee (₹${resolvedFeeAmount})`)
+      : undefined,
+    relevantDate: appFeePayment?.completed_at || app.fee_exempted_at,
+    details: {
+      transactionRef: appFeePayment?.gateway_payment_id ?? null,
+      paymentDate: appFeePayment?.completed_at ?? app.fee_exempted_at ?? null,
+      feeAmount: Number(appFeePayment?.amount ?? resolvedFeeAmount),
+      feeExempted: isFeeWaived,
+    },
   };
 
   const isStage2Satisfied = stage2State === 'completed' || stage2State === 'not_applicable';
@@ -442,11 +517,12 @@ export function evaluateApplicationRecruitmentJourney(
     preBookingGate.mode === 'hr_screening' &&
     (!interviewBooking || (interviewBooking.attendance_status || '').toLowerCase() === 'rescheduled' || (interviewBooking.attendance_status || '').toLowerCase() === 'cancelled') &&
     (!app.final_selection_status || app.final_selection_status === 'pending') &&
-    ['pending_review', 'more_info_requested', 'info_submitted', 'shortlisted'].includes(preBookingGate.screeningStatus || '') &&
+    ['pending_review', 'more_info_requested', 'info_submitted', 'on_hold', 'shortlisted'].includes(preBookingGate.screeningStatus || '') &&
     !['interview_completed', 'selected', 'wait_list'].includes(app.status);
 
   const isFinalSelected = app.final_selection_status === 'selected' || app.status === 'selected';
   const isFinalRejected = app.final_selection_status === 'rejected' || app.status === 'rejected';
+  const isFinalFurtherEval = app.final_selection_status === 'further_evaluation';
 
   // Distinct derivation of Waitlisted vs On Hold with legacy compatibility
   const isFinalWaitlisted =
@@ -480,8 +556,11 @@ export function evaluateApplicationRecruitmentJourney(
 
   const attendance = (interviewBooking?.attendance_status || '').toLowerCase().trim();
   const sessionStatus = ((interviewBooking as any)?.session?.status || '').toLowerCase().trim();
-  const isPresent = attendance === 'present' || sessionStatus === 'completed' || sessionStatus === 'in_progress';
-  const isAbsent = attendance === 'absent' || Boolean((interviewBooking as any)?.no_show_recorded_at);
+  const isAbsent =
+    attendance === 'absent' ||
+    app.status === 'no_show' ||
+    Boolean((interviewBooking as any)?.no_show_recorded_at);
+  const isPresent = !isAbsent && (attendance === 'present' || sessionStatus === 'completed' || sessionStatus === 'in_progress');
 
   let intvResult: ReturnType<typeof evaluateInterviewLifecycle> | null = null;
   if (interviewBooking) {
@@ -508,18 +587,28 @@ export function evaluateApplicationRecruitmentJourney(
   );
 
   const isScreeningRejected = bookingGate.screeningStatus === 'rejected';
-  const isInterviewAttendedAndEvaluated = (isPresent && (intvResult?.isCompleted || Boolean((interviewBooking as any)?.evaluation))) ||
-    app.status === 'interview_completed' || isFinalSelected || (isFinalRejected && !isScreeningRejected) || isFinalOnHold;
+  const isScreeningOnHold = bookingGate.mode === 'hr_screening' && bookingGate.screeningStatus === 'on_hold';
+  const isInterviewAttendedAndEvaluated = !isAbsent && (
+    (isPresent && (intvResult?.isCompleted || Boolean((interviewBooking as any)?.evaluation))) ||
+    app.status === 'interview_completed' ||
+    isFinalSelected ||
+    (isFinalRejected && !isScreeningRejected) ||
+    isFinalOnHold
+  );
 
   if (!isStage2Satisfied) {
     stage3State = 'locked';
     stage3LockReason = PREREQUISITE_LOCK_MESSAGES.interview_process;
   } else if (isScreeningRejected) {
     stage3State = 'rejected';
+  } else if (isScreeningOnHold && !isInterviewAttendedAndEvaluated) {
+    stage3State = 'on_hold';
   } else if (isInterviewAttendedAndEvaluated) {
     // 1. Interview attended and evaluation recorded -> Stage 3 is completed!
     // Note: Stage 3 completion does NOT equal selection (Selection is Stage 4)
     stage3State = 'completed';
+  } else if (isAbsent) {
+    stage3State = 'action_required';
   } else if (!interviewBooking || attendance === 'rescheduled' || attendance === 'cancelled') {
     if (bookingGate.mode === 'hr_screening' && !bookingGate.unlocked) {
       stage3State = bookingGate.screeningStatus === 'more_info_requested' ? 'action_required' : 'in_progress';
@@ -527,8 +616,6 @@ export function evaluateApplicationRecruitmentJourney(
       // 2. Booking unlocked & no active booking -> Interview Booking Open
       stage3State = 'action_required';
     }
-  } else if (isAbsent) {
-    stage3State = 'action_required';
   } else if (isPresent || intvResult?.isPresentAwaiting) {
     stage3State = 'in_progress';
   } else if (isSlotPast) {
@@ -550,14 +637,20 @@ export function evaluateApplicationRecruitmentJourney(
     stage3Description = PREREQUISITE_LOCK_MESSAGES.interview_process;
   } else if (stage3State === 'rejected') {
     stage3StatusBadge = 'Not Shortlisted';
-    stage3Description = app.screening_remarks
-      ? `Following HR screening review, this application was not shortlisted: ${app.screening_remarks}`
-      : 'Following HR screening review, your application was not shortlisted for the interview stage.';
+    stage3Description = 'Following application screening, your application was not shortlisted for the interview stage.';
+  } else if (stage3State === 'on_hold') {
+    stage3StatusBadge = 'On Hold';
+    stage3Description = 'Your application screening decision is currently On Hold under committee review.';
   } else if (isInterviewAttendedAndEvaluated) {
     stage3StatusBadge = 'Completed';
     stage3Description = 'Interview conducted and panel evaluation submitted.';
     stage3ActionUrl = interviewBooking ? '/candidate/interviews' : undefined;
     stage3ActionLabel = interviewBooking ? 'View Interview Details' : undefined;
+  } else if (isAbsent) {
+    stage3StatusBadge = 'No-Show';
+    stage3Description = 'Recorded as absent for scheduled interview. You may submit an appeal within 15 calendar days.';
+    stage3ActionUrl = '/candidate/interviews';
+    stage3ActionLabel = 'Appeal No-Show';
   } else if (!interviewBooking || attendance === 'rescheduled' || attendance === 'cancelled') {
     if (bookingGate.mode === 'hr_screening' && !bookingGate.unlocked) {
       if (bookingGate.screeningStatus === 'more_info_requested') {
@@ -657,6 +750,8 @@ export function evaluateApplicationRecruitmentJourney(
     ? 'Waitlisted'
     : isFinalOnHold
     ? 'On Hold'
+    : isFinalFurtherEval
+    ? 'Further Evaluation Required'
     : 'Decision Pending';
 
   const stage4Description = stage4IsLocked
@@ -669,6 +764,8 @@ export function evaluateApplicationRecruitmentJourney(
     ? 'Your application has been placed on the official candidate waitlist.'
     : isFinalOnHold
     ? 'Interview completed. Final selection decision is currently on hold / under committee review.'
+    : isFinalFurtherEval
+    ? 'Interview completed. Further committee evaluation is required before a final selection decision is issued.'
     : 'Interview completed and evaluated. Official HR selection result is pending committee review.';
 
   const stage4: RecruitmentStageInfo = {
@@ -1042,7 +1139,7 @@ export function evaluateApplicationRecruitmentJourney(
   } else if (stage9.state === 'completed' && stage9.statusBadge === 'Joined') {
     overallStatus = 'completed';
     overallStatusLabel = 'Recruitment Process Completed (Joined)';
-  } else if (stage4.state === 'on_hold') {
+  } else if (stage3.state === 'on_hold' || stage4.state === 'on_hold') {
     overallStatus = 'on_hold';
     overallStatusLabel = stage4.statusBadge === 'Waitlisted' ? 'Application Waitlisted' : 'Application On Hold';
   } else if (actionRequiredStage) {
@@ -1050,8 +1147,10 @@ export function evaluateApplicationRecruitmentJourney(
     overallStatusLabel = 'Action Required';
   }
 
-  // Current active stage
-  const currentStage = allStages.find(s => s.state === 'action_required' || s.state === 'in_progress') ||
+  // Current active stage (never fall through to locked Stage 9 on rejected/on_hold applications)
+  const currentStage =
+    allStages.find(s => s.state === 'rejected' || s.state === 'on_hold') ||
+    allStages.find(s => s.state === 'action_required' || s.state === 'in_progress') ||
     allStages.find(s => s.state === 'pending') ||
     allStages[allStages.length - 1];
 

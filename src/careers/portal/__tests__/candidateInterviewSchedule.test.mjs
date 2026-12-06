@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 
 test('MAHA-AGRI RMS — Candidate Interview Schedule Professional Suite', async (t) => {
-  const schedulePath = resolve(process.cwd(), 'project/src/careers/dashboard/InterviewSchedule.tsx');
-  const apiPath = resolve(process.cwd(), 'project/src/careers/lib/api.ts');
-  const lifecyclePath = resolve(process.cwd(), 'project/src/careers/lib/interviewLifecycle.ts');
+  const schedulePath = resolve(projectRoot, 'src/careers/dashboard/InterviewSchedule.tsx');
+  const apiPath = resolve(projectRoot, 'src/careers/lib/api.ts');
+  const lifecyclePath = resolve(projectRoot, 'src/careers/lib/interviewLifecycle.ts');
 
   assert.ok(existsSync(schedulePath), 'InterviewSchedule.tsx must exist');
   assert.ok(existsSync(apiPath), 'api.ts must exist');
@@ -261,8 +264,8 @@ test('MAHA-AGRI RMS — Candidate Interview Schedule Professional Suite', async 
   // ── 14. Dedicated PostgreSQL RPC: rms_request_reschedule Migration ─────────
   await t.test('14. Staging migration defines duration column and rms_request_reschedule with genuine auto-swap and 24h guard', () => {
     const migrationPath = resolve(
-      process.cwd(),
-      'project/supabase/migrations/20261123210000_rms_interview_slot_duration_and_self_service_reschedule.sql'
+      projectRoot,
+      'supabase/migrations/20261123210000_rms_interview_slot_duration_and_self_service_reschedule.sql'
     );
     assert.ok(existsSync(migrationPath), 'Migration file must exist');
 
@@ -297,8 +300,8 @@ test('MAHA-AGRI RMS — Candidate Interview Schedule Professional Suite', async 
   // ── 15. RPC Security Hardening: Revoke PUBLIC / anon Access ─────────────────
   await t.test('15. Security Hardening: RPC revokes EXECUTE from PUBLIC and anon, granting strictly to authenticated, postgres, service_role', () => {
     const migrationPath = resolve(
-      process.cwd(),
-      'project/supabase/migrations/20261123210000_rms_interview_slot_duration_and_self_service_reschedule.sql'
+      projectRoot,
+      'supabase/migrations/20261123210000_rms_interview_slot_duration_and_self_service_reschedule.sql'
     );
     const migrationSource = readFileSync(migrationPath, 'utf8');
 

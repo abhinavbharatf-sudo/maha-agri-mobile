@@ -39,6 +39,7 @@ import {
   deleteInterviewSlot,
   toggleJobInterviewBooking,
   updateJobInterviewLifecycle,
+  adminReassignInterviewSlot,
 } from '../lib/api';
 import type {
   RmsInterviewSlot,
@@ -537,14 +538,27 @@ export default function HRInterviewSlots() {
     });
   }, []);
 
-  const handleReviewNoShow = async (requestId: string, action: 'approve' | 'reject') => {
+  const handleReviewNoShow = async (
+    requestId: string,
+    action: 'approve' | 'reject',
+    remarks?: string,
+    emergencyException = false,
+  ) => {
+    setReviewingNoShowId(requestId);
     setSubmittingNoShowAction(true);
-    await reviewNoShowRequest(requestId, action, noShowRemarks || 'Reviewed by Admin/HR');
-    setNoShowRemarks('');
-    setReviewingNoShowId(null);
-    setSubmittingNoShowAction(false);
-    loadNoShows();
-    loadSlots();
+    try {
+      const effectiveRemarks = (remarks ?? noShowRemarks).trim() || (action === 'approve' ? 'Committee Approved Reattempt' : 'Committee Rejected Appeal');
+      const { error } = await reviewNoShowRequest(requestId, action, effectiveRemarks, emergencyException);
+      if (error) {
+        alert(`Failed to process no-show review: ${error}`);
+      } else {
+        setNoShowRemarks('');
+        await Promise.all([loadNoShows(), loadSlots()]);
+      }
+    } finally {
+      setReviewingNoShowId(null);
+      setSubmittingNoShowAction(false);
+    }
   };
 
   const [deletingSlotId, setDeletingSlotId] = useState<string | null>(null);
@@ -1208,12 +1222,34 @@ export default function HRInterviewSlots() {
     setNewOverrideReason('');
   };
 
-  const handleReviewReschedule = async (requestId: string, action: 'approved' | 'rejected') => {
+  const handleReviewReschedule = async (
+    requestId: string,
+    action: 'approved' | 'rejected',
+    remarks?: string,
+  ) => {
     setReviewingId(requestId);
-    await reviewRescheduleRequest(requestId, action, adminRemarks || 'Reviewed by Admin');
-    setAdminRemarks('');
-    setReviewingId(null);
-    loadReschedules();
+    try {
+      const effectiveRemarks = (remarks ?? adminRemarks).trim() || (action === 'approved' ? 'Approved by Admin/HR' : 'Rejected by Admin/HR');
+      const { error } = await reviewRescheduleRequest(requestId, action, effectiveRemarks);
+      if (error) {
+        alert(`Failed to process reschedule review: ${error}`);
+      } else {
+        setAdminRemarks('');
+        await Promise.all([loadReschedules(), loadSlots()]);
+      }
+    } finally {
+      setReviewingId(null);
+    }
+  };
+
+  const handleAdminReassignSlot = async (bookingId: string, newSlotId: string, reason: string) => {
+    const { error } = await adminReassignInterviewSlot(bookingId, newSlotId, reason);
+    if (error) {
+      alert(`Failed to reassign slot: ${error}`);
+      return;
+    }
+    setDrawerSlot(null);
+    await loadSlots();
   };
 
   const handleSaveMeetLink = async (bookingId: string) => {
@@ -2506,10 +2542,12 @@ export default function HRInterviewSlots() {
             {drawerSlot && (
               <HRSlotDetailDrawer
                 slot={drawerSlot}
+                allSlots={slots}
                 onClose={() => setDrawerSlot(null)}
                 onEdit={slot => { setDrawerSlot(null); openEdit(slot); }}
                 onSaveMeetLink={handleSaveMeetLink}
                 onUpdateAttendance={(_slotId, bookingId, status) => handleAttendance(bookingId, status)}
+                onReassignSlot={handleAdminReassignSlot}
                 savingMeetLinkId={savingMeetLinkId}
                 meetLinkMsg={meetLinkMsg}
                 attendanceLoading={attendanceLoading}
@@ -2587,10 +2625,7 @@ export default function HRInterviewSlots() {
         <HRNoShowsAppealsManager
           requests={noShowRequests}
           loading={loadingNoShows}
-          onReview={async (requestId, action, remarks) => {
-            setNoShowRemarks(remarks || '');
-            await handleReviewNoShow(requestId, action);
-          }}
+          onReview={handleReviewNoShow}
           reviewingId={reviewingNoShowId}
           submittingAction={submittingNoShowAction}
         />

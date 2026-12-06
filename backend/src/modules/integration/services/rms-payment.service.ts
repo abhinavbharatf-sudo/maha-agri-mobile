@@ -128,6 +128,7 @@ export class RmsPaymentService {
       const rows: any[] = await prisma.$queryRawUnsafe(
         `
           SELECT a.id, a.application_number, a.status, a.candidate_id,
+                 a.fee_exempted,
                  ${feeColumn} AS fee_amount,
                  c.user_id AS candidate_user_id, c.full_name, c.mobile, c.email,
                  l.onboarding_payment_status
@@ -161,8 +162,12 @@ export class RmsPaymentService {
     const candidateName = row.full_name || params.customerName || 'Candidate';
     const dbCandidateId = row.candidate_id as string;
 
-    if (paymentType === 'application_fee' && (applicationStatus === 'payment_successful' || applicationStatus === 'completed')) {
-      throw new BadRequestException(`Application ${applicationNumber} is already paid. Duplicate payment rejected.`);
+    if (paymentType === 'application_fee' && (applicationStatus === 'payment_successful' || applicationStatus === 'completed' || row.fee_exempted === true)) {
+      throw new BadRequestException(
+        row.fee_exempted === true
+          ? `Application ${applicationNumber} has an authorized fee exemption. Payment is not required.`
+          : `Application ${applicationNumber} is already paid. Duplicate payment rejected.`,
+      );
     }
 
     if (
@@ -421,7 +426,190 @@ export class RmsPaymentService {
       });
     }
 
+    if (event === 'payment.failed') {
+      const paymentEntity = body?.payload?.payment?.entity;
+      const orderId = paymentEntity?.order_id;
+      const paymentId = paymentEntity?.id || null;
+      let applicationId: string | undefined = paymentEntity?.notes?.application_id || this.memoryOrders.get(orderId)?.applicationId;
+      let paymentType: RmsPaymentType = paymentEntity?.notes?.payment_type === 'onboarding_fee' ? 'onboarding_fee' : 'application_fee';
+
+      if (this.prisma?.isDbConnected && orderId) {
+        const orderRows = (await this.prisma.$queryRawUnsafe(
+          `SELECT application_id, payment_type, status FROM public.rms_payments WHERE gateway_order_id = $1 LIMIT 1`,
+          orderId,
+        ).catch(() => [])) as any[];
+        if (orderRows?.[0]) {
+          if (orderRows[0].status === 'success' || orderRows[0].status === 'waived') {
+            return { status: 'ignored', message: 'Payment already settled successfully; failed webhook ignored.' };
+          }
+          applicationId = orderRows[0].application_id;
+          paymentType = orderRows[0].payment_type === 'onboarding_fee' ? 'onboarding_fee' : 'application_fee';
+        }
+        await this.prisma.$executeRawUnsafe(
+          `UPDATE public.rms_payments SET status = 'failed', gateway_payment_id = COALESCE($2, gateway_payment_id) WHERE gateway_order_id = $1 AND status IN ('pending', 'initiated')`,
+          orderId,
+          paymentId,
+        ).catch(() => {});
+        if (applicationId && paymentType === 'application_fee') {
+          await this.prisma.$executeRawUnsafe(
+            `UPDATE public.rms_applications SET status = 'payment_failed', updated_at = now() WHERE id = $1::uuid AND status = 'payment_pending'`,
+            applicationId,
+          ).catch(() => {});
+          await this.prisma.$executeRawUnsafe(
+            `INSERT INTO public.rms_application_status_log (application_id, from_status, to_status, notes, changed_at) VALUES ($1::uuid, 'payment_pending', 'payment_failed', $2, now())`,
+            applicationId,
+            `Payment failed via webhook (${paymentEntity?.error_description || 'Gateway declined'})`,
+          ).catch(() => {});
+        }
+      }
+      return { status: 'ok', event, processed: true, paymentStatus: 'failed' };
+    }
+
+    if (event === 'refund.processed' || event === 'refund.created') {
+      const refundEntity = body?.payload?.refund?.entity;
+      const paymentId = refundEntity?.payment_id;
+      const refundId = refundEntity?.id || null;
+      if (this.prisma?.isDbConnected && paymentId) {
+        await this.prisma.$executeRawUnsafe(
+          `UPDATE public.rms_payments SET status = 'refunded', refunded_at = now(), refund_reference = $2 WHERE gateway_payment_id = $1`,
+          paymentId,
+          refundId,
+        ).catch(() => {});
+      }
+      return { status: 'ok', event, processed: true, paymentStatus: 'refunded', refundId };
+    }
+
     return { status: 'ok', event, processed: false };
+  }
+
+  /**
+   * 4. Authorized Admin Fee Waiver (delegates strictly to RBAC-verified server PostgreSQL state)
+   */
+  async waivePayment(params: {
+    applicationId: string;
+    paymentType?: RmsPaymentType;
+    reason: string;
+    authUserId?: string;
+  }) {
+    if (!params.authUserId) {
+      throw new UnauthorizedException('Authenticated Admin session is required.');
+    }
+    if (!params.reason || !params.reason.trim()) {
+      throw new BadRequestException('A non-empty waiver reason is required.');
+    }
+
+    const prisma = this.requireDatabase();
+    const roleRows: any[] = await prisma.$queryRawUnsafe(
+      `
+        SELECT r.key FROM public.profiles p
+        JOIN public.rbac_roles r ON r.id = p.role_id
+        WHERE p.id = $1::uuid AND p.is_active = true AND r.key IN ('admin', 'super_admin', 'hr', 'hr_manager')
+        LIMIT 1
+      `,
+      params.authUserId,
+    );
+    if (!roleRows || roleRows.length === 0) {
+      throw new ForbiddenException('Activated HR or Admin role is required to grant fee exemptions.');
+    }
+
+    const pType: RmsPaymentType = params.paymentType === 'onboarding_fee' ? 'onboarding_fee' : 'application_fee';
+    const appRows: any[] = await prisma.$queryRawUnsafe(
+      `
+        SELECT a.id, a.candidate_id, a.job_posting_id, a.status,
+               COALESCE(j.application_fee_amount, 0) AS app_fee,
+               COALESCE(j.onboarding_fee_amount, 0) AS onb_fee
+        FROM public.rms_applications a
+        JOIN public.rms_job_postings j ON j.id = a.job_posting_id
+        WHERE a.id = $1::uuid LIMIT 1
+      `,
+      params.applicationId,
+    );
+    if (!appRows?.[0]) {
+      throw new NotFoundException('Application not found.');
+    }
+    const feeAmt = Number(pType === 'application_fee' ? appRows[0].app_fee : appRows[0].onb_fee);
+    if (feeAmt <= 0) {
+      throw new BadRequestException('No fee applies to this position.');
+    }
+
+    const existingPaid: any[] = await prisma.$queryRawUnsafe(
+      `SELECT id, status FROM public.rms_payments WHERE application_id = $1::uuid AND payment_type = $2 AND status IN ('success', 'waived') LIMIT 1`,
+      params.applicationId,
+      pType,
+    );
+    if (existingPaid?.[0]?.status === 'success') {
+      throw new BadRequestException('Fee is already settled as paid.');
+    }
+
+    const executeWaiver = async (tx: any) => {
+      await tx.$executeRawUnsafe(
+        `
+          INSERT INTO public.rms_payments (
+            application_id, payment_type, amount, currency, fee_label, gateway,
+            status, waived_by, waived_reason, waived_at, completed_at
+          ) VALUES (
+            $1::uuid, $2, $3, 'INR', $4, 'manual', 'waived', $5::uuid, $6, now(), now()
+          )
+        `,
+        params.applicationId,
+        pType,
+        feeAmt,
+        pType === 'application_fee' ? 'Application Fee (Waived)' : 'Onboarding Fee (Waived)',
+        params.authUserId,
+        params.reason.trim(),
+      );
+
+      if (pType === 'application_fee') {
+        await tx.$executeRawUnsafe(
+          `
+            UPDATE public.rms_applications
+            SET fee_exempted = true, fee_exemption_reason = $2, fee_exempted_by = $3::uuid, fee_exempted_at = now(),
+                status = CASE WHEN status IN ('payment_pending', 'payment_failed') THEN 'submitted' ELSE status END,
+                updated_at = now()
+            WHERE id = $1::uuid
+          `,
+          params.applicationId,
+          params.reason.trim(),
+          params.authUserId,
+        );
+      } else {
+        await tx.$executeRawUnsafe(
+          `UPDATE public.rms_appointment_letters SET onboarding_payment_status = 'waived' WHERE application_id = $1::uuid`,
+          params.applicationId,
+        );
+      }
+
+      await tx.$executeRawUnsafe(
+        `
+          INSERT INTO public.rms_fee_waiver_audit (
+            application_id, candidate_id, job_posting_id, payment_type, original_amount,
+            old_status, new_status, waived_by, waived_at, reason
+          ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, 'waived', $7::uuid, now(), $8)
+        `,
+        params.applicationId,
+        appRows[0].candidate_id,
+        appRows[0].job_posting_id,
+        pType,
+        feeAmt,
+        appRows[0].status,
+        params.authUserId,
+        params.reason.trim(),
+      );
+    };
+
+    if (typeof prisma.$transaction === 'function') {
+      await prisma.$transaction(executeWaiver);
+    } else {
+      await executeWaiver(prisma);
+    }
+
+    return {
+      success: true,
+      applicationId: params.applicationId,
+      paymentType: pType,
+      status: 'waived',
+      message: 'Fee waiver recorded and audited successfully.',
+    };
   }
 
   /**
@@ -538,7 +726,32 @@ export class RmsPaymentService {
       memoryOrder.status = 'success';
     }
 
-    const phone = memoryOrder?.candidatePhone;
+    let phone = memoryOrder?.candidatePhone;
+    let candName = memoryOrder?.candidateName || 'Candidate';
+    let appNum = memoryOrder?.applicationNumber || '';
+    let settledAmt = memoryOrder?.amount ?? '';
+
+    if (!phone) {
+      const dbCand = (await prisma.$queryRawUnsafe(
+        `
+          SELECT a.application_number, cp.full_name, cp.mobile, p.amount
+          FROM public.rms_applications a
+          JOIN public.rms_candidate_profiles cp ON cp.id = a.candidate_id
+          LEFT JOIN public.rms_payments p ON p.application_id = a.id AND p.gateway_order_id = $2
+          WHERE a.id = $1::uuid
+          LIMIT 1
+        `,
+        params.applicationId,
+        params.orderId,
+      ).catch(() => [])) as any[];
+      if (dbCand?.[0]) {
+        phone = dbCand[0].mobile || undefined;
+        candName = dbCand[0].full_name || candName;
+        appNum = dbCand[0].application_number || appNum;
+        settledAmt = dbCand[0].amount ?? settledAmt;
+      }
+    }
+
     const feeLabel = paymentType === 'onboarding_fee' ? 'Onboarding Verification Fee' : 'Application Fee';
     const nextStep =
       paymentType === 'onboarding_fee'
@@ -546,11 +759,27 @@ export class RmsPaymentService {
         : 'Check your Candidate Dashboard for screening progress and interview scheduling updates.';
 
     if (phone) {
+      await prisma.$executeRawUnsafe(
+        `
+          INSERT INTO public.rms_notification_queue (
+            entity_type, entity_id, event_key, recipient_mobile, template_key, payload, scheduled_for, idempotency_key
+          ) VALUES (
+            'rms_applications', $1, $2, $3, 'application_fee_paid',
+            $4::jsonb, now(), $5
+          ) ON CONFLICT (idempotency_key) DO NOTHING
+        `,
+        params.applicationId,
+        paymentType === 'onboarding_fee' ? 'onboarding_fee_paid' : 'application_fee_paid',
+        phone,
+        JSON.stringify({ candidate_name: candName, application_number: appNum, amount: settledAmt, payment_id: params.paymentId }),
+        `pay_confirm_${params.paymentId}`,
+      ).catch(() => {});
+
       try {
         await this.notificationService.dispatchNotification({
           channel: NotificationChannel.WHATSAPP,
           recipient: phone,
-          messageText: `Dear ${memoryOrder?.candidateName || 'Candidate'}, your ${feeLabel} of ₹${memoryOrder?.amount} for Application ${memoryOrder?.applicationNumber} has been received successfully via Razorpay (Ref: ${params.paymentId}). ${nextStep}`,
+          messageText: `Dear ${candName}, your ${feeLabel} of ₹${settledAmt} for Application ${appNum} has been received successfully via Razorpay (Ref: ${params.paymentId}). ${nextStep}`,
           templateId: paymentType === 'onboarding_fee' ? 'onboarding_fee_paid' : 'application_fee_paid',
         });
       } catch (notifErr: any) {

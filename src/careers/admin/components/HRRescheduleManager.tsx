@@ -3,7 +3,7 @@ import {
   RefreshCw, CheckCircle2, XCircle, AlertCircle, Clock, Calendar,
   ArrowRight, ShieldCheck, User, Check, X, Filter, Search, Info
 } from 'lucide-react';
-import type { RmsRescheduleRequest } from '../../../lib/types';
+import type { RmsRescheduleRequest } from '../../lib/types';
 
 interface HRRescheduleManagerProps {
   requests: RmsRescheduleRequest[];
@@ -65,7 +65,7 @@ export default function HRRescheduleManager({
             <span>Enterprise Interview Reschedule Policy &amp; Replacement Assurance</span>
           </div>
           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-400/20 text-amber-200 border border-amber-400/30 uppercase tracking-wide">
-            Draft &mdash; Pending Administrative Approval
+            Active Enterprise Policy &mdash; Live Review Queue
           </span>
         </div>
         <p className="text-xs text-amber-100 leading-relaxed max-w-4xl">
@@ -248,9 +248,32 @@ export default function HRRescheduleManager({
                         Preserved &amp; Active
                       </span>
                     </div>
-                    {req.booking ? (
+                    {req.current_booking?.slot ? (
+                      <div className="space-y-1">
+                        <p className="font-bold text-slate-900 text-xs">
+                          {new Date(req.current_booking.slot.slot_date).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })} at {req.current_booking.slot.slot_time}
+                        </p>
+                        <div className="flex items-center gap-2 text-[11px] text-slate-600">
+                          <span>Booking ID #{req.current_booking.id.slice(0, 8)}</span>
+                          {req.current_booking.is_reattempt && (
+                            <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200 font-semibold text-[10px]">
+                              No-Show Reattempt Slot
+                            </span>
+                          )}
+                          {onNavigateToSlot && req.current_booking.slot_id && (
+                            <button
+                              type="button"
+                              onClick={() => onNavigateToSlot(req.current_booking!.slot_id)}
+                              className="text-primary-700 hover:underline font-semibold cursor-pointer"
+                            >
+                              View Slot →
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ) : req.current_booking || req.booking ? (
                       <p className="font-bold text-slate-900 text-xs">
-                        Round {req.booking.round_number || 1} &bull; Booking ID #{req.booking.id.slice(0, 8)}
+                        Booking ID #{(req.current_booking?.id || req.booking!.id).slice(0, 8)}
                       </p>
                     ) : (
                       <p className="text-slate-500 italic">Confirmed interview slot on file</p>

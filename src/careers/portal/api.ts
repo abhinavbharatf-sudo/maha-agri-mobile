@@ -5,7 +5,7 @@
  * along with post-submission WhatsApp notification and CRM synchronization.
  */
 
-import { supabase } from '../../lib/supabase/client';
+import { supabase, candidateSupabase } from '../../lib/supabase/client';
 import { sendApplicationSubmittedTemplate } from '../../services/whatsappService';
 import { createApplication, upsertCandidateProfile, resolveCandidateApplication } from '../lib/api';
 import { isDummyOtpMode } from '../lib/dummyOtp';
@@ -198,12 +198,17 @@ export async function submitCandidateApplication({
     aadhaarNumber: masterProfile.aadhaarNumber ? maskAadhaar(masterProfile.aadhaarNumber) : undefined,
   };
 
-  // Authoritative Database Pre-Resolution: Check if an active application already exists in PostgreSQL
+  // Authoritative Database Pre-Resolution: Check if an active NON-DRAFT application already exists in PostgreSQL
   const cleanMobile = masterProfile.mobile?.trim().replace(/\D/g, '').slice(-10);
   if (cleanMobile && cleanMobile.length === 10 && job?.id) {
     try {
       const resolved = await resolveCandidateApplication(job.id, cleanMobile);
-      if (resolved?.data?.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(resolved.data.id)) {
+      if (
+        resolved?.data?.id &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(resolved.data.id) &&
+        resolved.data.status &&
+        resolved.data.status !== 'draft'
+      ) {
         return {
           success: true,
           applicationId: resolved.data.id,
@@ -218,11 +223,16 @@ export async function submitCandidateApplication({
 
   // Local Dummy Mode: Safe simulation only when offline/unconnected
   if (isDummyOtpMode() && (userId.startsWith('dummy-') || (masterProfile.mobile && userId.includes(masterProfile.mobile)))) {
-    // Attempt live resolution one more time before generating test fallback
+    // Attempt live resolution one more time before generating test fallback (ignore unsubmitted drafts)
     if (cleanMobile && job?.id) {
       try {
         const resolved = await resolveCandidateApplication(job.id, cleanMobile);
-        if (resolved?.data?.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(resolved.data.id)) {
+        if (
+          resolved?.data?.id &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(resolved.data.id) &&
+          resolved.data.status &&
+          resolved.data.status !== 'draft'
+        ) {
           return {
             success: true,
             applicationId: resolved.data.id,
@@ -269,12 +279,14 @@ export async function submitCandidateApplication({
     };
   }
 
-  // 1. Primary Engine: Invoke atomic PostgreSQL RPC
+  // 1. Primary Engine: Invoke atomic PostgreSQL RPC using authenticated candidate session
   let rpcSuccess = false;
   let rpcResult: any = null;
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const portalClient = candidateSession ? candidateSupabase : supabase;
 
   try {
-    const { data, error } = await (supabase.rpc as any)('rms_submit_application', {
+    const { data, error } = await (portalClient.rpc as any)('rms_submit_application', {
       p_job_posting_id: job.id,
       p_preferred_district: jobSpecific.preferredDistrict,
       p_preferred_taluka: jobSpecific.preferredTaluka || null,
@@ -645,13 +657,14 @@ export async function loadCandidateDraft(
 
   // 2. Query authoritative draft from rms_applications
   try {
-    const { data: existingApp, error } = await supabase
+    const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+    const draftClient = candidateSession ? candidateSupabase : supabase;
+    const { data: existingApp, error } = await draftClient
       .from('rms_applications' as never)
       .select('*')
       .eq('candidate_id', candidateId)
       .eq('job_posting_id', jobId)
       .eq('status', 'draft')
-      .or('is_trashed.is.null,is_trashed.eq.false')
       .maybeSingle();
 
     if (error) {

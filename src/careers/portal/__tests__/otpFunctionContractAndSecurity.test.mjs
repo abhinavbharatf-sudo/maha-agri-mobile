@@ -2,9 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 
 function readRel(relPath) {
-  return fs.readFileSync(path.resolve(relPath), 'utf8');
+  return fs.readFileSync(path.resolve(projectRoot, relPath), 'utf8');
 }
 
 const edgeSrc = readRel('supabase/functions/whatsapp/index.ts');
@@ -23,7 +26,8 @@ test('Edge Function whatsapp/issueLetterSigningOtp enforces Bearer auth, UUID va
 
 test('Edge Function whatsapp/issueLetterSigningOtp fails closed (502) on delivery error and never leaks plaintext OTP', () => {
   const idx = edgeSrc.indexOf('if (payload.action === "issueLetterSigningOtp")');
-  const handlerBlock = edgeSrc.slice(idx);
+  const nextActionIdx = edgeSrc.indexOf('if (payload.action === "deliveryWebhook")', idx);
+  const handlerBlock = nextActionIdx !== -1 ? edgeSrc.slice(idx, nextActionIdx) : edgeSrc.slice(idx);
   assert.ok(handlerBlock.includes('status: 502'));
   assert.ok(handlerBlock.includes('WHATSAPP_DELIVERY_FAILED'));
   assert.ok(!handlerBlock.includes('delivery_error'), 'Must not return HTTP 200 success when WhatsApp delivery fails');

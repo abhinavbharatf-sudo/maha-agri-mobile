@@ -27,9 +27,17 @@ BEGIN
     RAISE EXCEPTION 'VERIFICATION FAILED: authenticated must NOT execute rms_confirm_interview_invitation_delivery!';
   END IF;
   IF has_function_privilege('anon', 'public.rms_screen_application(uuid, text, text)', 'EXECUTE')
-     OR has_function_privilege('anon', 'public.rms_change_job_recruitment_mode(uuid, text, text, text)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.rms_change_job_recruitment_mode(uuid, text, text, text, text, text, boolean)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.rms_send_interview_invitation(uuid, text)', 'EXECUTE') THEN
     RAISE EXCEPTION 'VERIFICATION FAILED: anon holds unexpected EXECUTE privilege on HR workflow RPC!';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE tgname = 'trg_rms_job_mode_audit_immutable'
+      AND tgrelid = 'public.rms_job_recruitment_mode_audit'::regclass
+  ) THEN
+    RAISE EXCEPTION 'VERIFICATION FAILED: missing trg_rms_job_mode_audit_immutable!';
   END IF;
 END $$;
 

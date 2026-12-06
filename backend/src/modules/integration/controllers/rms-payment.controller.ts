@@ -66,9 +66,39 @@ export class VerifyRmsPaymentDto {
   paymentType?: 'application_fee' | 'onboarding_fee';
 }
 
+export class WaiveRmsPaymentDto {
+  @IsUUID()
+  @IsNotEmpty()
+  applicationId!: string;
+
+  @IsString()
+  @IsNotEmpty()
+  reason!: string;
+
+  @IsString()
+  @IsOptional()
+  @IsIn(['application_fee', 'onboarding_fee'])
+  paymentType?: 'application_fee' | 'onboarding_fee';
+}
+
 @Controller('api/v1/integration/rms/payment')
 export class RmsPaymentController {
   constructor(private readonly rmsPaymentService: RmsPaymentService) {}
+
+  @Post('waive')
+  @UseGuards(SupabaseJwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  async waivePayment(
+    @Body() body: WaiveRmsPaymentDto,
+    @CurrentUser() user: AuthenticatedSupabaseUser,
+  ) {
+    return this.rmsPaymentService.waivePayment({
+      applicationId: body.applicationId,
+      reason: body.reason,
+      paymentType: body.paymentType,
+      authUserId: user?.sub || user?.id,
+    });
+  }
 
   @Post('orders')
   @UseGuards(SupabaseJwtAuthGuard)

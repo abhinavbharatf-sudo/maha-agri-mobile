@@ -70,10 +70,15 @@ import type {
   PositionInterviewHistoryEntry,
   VacancyAllocationsConfig,
   InterviewWorkflowMode,
+  RecruitmentModeSwitchReasonCode,
   RmsJobRecruitmentModeAudit,
   RmsApplicationScreeningLog,
   RmsInterviewInvitation,
 } from './types';
+import {
+  getRecruitmentModeSwitchReasonLabel,
+  isValidRecruitmentModeSwitchReasonCode,
+} from './constants';
 import {
   getCurrentISTDateAndMinutes,
   isSlotExpiredIST,
@@ -363,11 +368,46 @@ function hydrateJob(job: any): RmsJobPosting {
   };
 }
 
+export function isNetworkFetchErrorMessage(message?: string | null): boolean {
+  if (!message) return false;
+  return /failed to fetch|networkerror|load failed|network request failed/i.test(message);
+}
+
+export function formatApiNetworkError(message: string | null | undefined, fallback: string): string {
+  if (!message) return fallback;
+  if (isNetworkFetchErrorMessage(message)) {
+    return `${fallback}: Unable to reach the server (Failed to fetch). Please verify internet connectivity and active login session, then try again.`;
+  }
+  return message;
+}
+
+async function withTransientFetchRetry<T extends { data?: unknown; error?: { message?: string } | null }>(
+  operation: () => PromiseLike<T>,
+): Promise<T> {
+  try {
+    const first = await operation();
+    if (first?.error && isNetworkFetchErrorMessage(first.error.message)) {
+      await new Promise(resolve => setTimeout(resolve, 250));
+      return await operation();
+    }
+    return first;
+  } catch (thrown: unknown) {
+    const msg = thrown instanceof Error ? thrown.message : String(thrown);
+    if (isNetworkFetchErrorMessage(msg)) {
+      await new Promise(resolve => setTimeout(resolve, 250));
+      return await operation();
+    }
+    throw thrown;
+  }
+}
+
 export function sanitizePublicJob(job: RmsJobPosting | null): RmsJobPosting | null {
   if (!job) return null;
   const sanitized = { ...job };
-  // Confidential admin-only notes are strictly omitted from public views
+  // Confidential admin-only notes and staff attribution IDs are strictly omitted from public views
   sanitized.internal_location = null;
+  sanitized.mode_updated_by = null;
+  sanitized.created_by = null;
   if (sanitized.vacancy_allocations?.cities) {
     sanitized.vacancy_allocations = {
       ...sanitized.vacancy_allocations,
@@ -736,13 +776,11 @@ export async function getJobHealth(jobId: string): Promise<{ data: JobHealthData
       avgAppsPerDay = Math.round((applications / daysSincePublished) * 10) / 10;
     }
 
-    // Fetch last applicant date (excluding trashed/archived)
+    // Fetch last applicant date
     const { data: lastApp } = await supabase
       .from('rms_applications' as never)
       .select('created_at')
       .eq('job_posting_id', jobId)
-      .or('is_trashed.is.null,is_trashed.eq.false')
-      .or('is_archived.is.null,is_archived.eq.false')
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle();
@@ -756,9 +794,7 @@ export async function getJobHealth(jobId: string): Promise<{ data: JobHealthData
       const { data: appByDay } = await supabase
         .from('rms_applications' as never)
         .select('created_at')
-        .eq('job_posting_id', jobId)
-        .or('is_trashed.is.null,is_trashed.eq.false')
-        .or('is_archived.is.null,is_archived.eq.false');
+        .eq('job_posting_id', jobId);
       if (appByDay && (appByDay as unknown[]).length > 0) {
         const dayCount: Record<string, number> = {};
         const todayStr = now.toISOString().slice(0, 10);
@@ -902,26 +938,28 @@ export async function upsertJob(job: Partial<RmsJobPosting>) {
     if (resolvedSlug) {
       payload.slug = resolvedSlug;
     }
-    let result = await supabase
-      .from('rms_job_postings' as never)
-      .upsert(payload)
-      .select()
-      .single();
+    let result = await withTransientFetchRetry(() =>
+      supabase
+        .from('rms_job_postings' as never)
+        .upsert(payload)
+        .select()
+        .single(),
+    );
 
     // Graceful recovery ONLY for optional JSONB metadata columns; fail closed for security-critical workflow columns (GAP-07)
     if (result.error && result.error.message) {
       const missingColMatch = result.error.message.match(/Could not find the '([^']+)' column of 'rms_job_postings' in the schema cache/i);
       if (missingColMatch && missingColMatch[1]) {
         const missingCol = missingColMatch[1];
-      if (['interview_workflow_mode', 'mode_updated_at', 'mode_updated_by'].includes(missingCol)) {
-        return {
-          data: null,
-          error: {
-            message: `Required workflow column "${missingCol}" is missing in database schema. Apply migration 20261204010000 before modifying recruitment mode.`,
-            code: 'SCHEMA_MISMATCH',
-          } as any,
-        };
-      }
+        if (['interview_workflow_mode', 'mode_updated_at', 'mode_updated_by'].includes(missingCol)) {
+          return {
+            data: null,
+            error: {
+              message: `Required workflow column "${missingCol}" is missing in database schema. Apply migration 20261204010000 before modifying recruitment mode.`,
+              code: 'SCHEMA_MISMATCH',
+            } as any,
+          };
+        }
         if (payload[missingCol] !== undefined) {
           payload.vacancy_allocations = {
             ...(payload.vacancy_allocations ?? {}),
@@ -929,11 +967,13 @@ export async function upsertJob(job: Partial<RmsJobPosting>) {
           };
           delete payload[missingCol];
 
-          result = await supabase
-            .from('rms_job_postings' as never)
-            .upsert(payload)
-            .select()
-            .single();
+          result = await withTransientFetchRetry(() =>
+            supabase
+              .from('rms_job_postings' as never)
+              .upsert(payload)
+              .select()
+              .single(),
+          );
         }
       }
     }
@@ -953,11 +993,18 @@ export async function upsertJob(job: Partial<RmsJobPosting>) {
         })
       : await executeUpsert('');
 
+  const normalizedError = error
+    ? {
+        ...error,
+        message: formatApiNetworkError(error.message, 'Failed to save position'),
+      }
+    : null;
+
   const hydrated = hydrateJob(data);
-  if (!error && hydrated) {
+  if (!normalizedError && hydrated) {
     broadcastJobUpdate(hydrated);
   }
-  return { data: hydrated, error };
+  return { data: hydrated, error: normalizedError };
 }
 
 export async function deleteJob(id: string) {
@@ -995,11 +1042,23 @@ export async function getMyApplications(candidateId: string) {
     `)
     .eq('candidate_id', targetId)
     .order('created_at', { ascending: false });
-  return { data: (data ?? []) as RmsApplicationWithDetails[], error };
+  // Never leak staff attribution IDs or internal job notes to candidates
+  const sanitizedRows = ((data ?? []) as any[]).map(row => ({
+    ...row,
+    screened_by: null,
+    interview_invited_by: null,
+    final_selection_by: null,
+    assigned_hr_id: null,
+    job_posting: row.job_posting ? sanitizePublicJob(hydrateJob(row.job_posting)) : row.job_posting,
+  }));
+  return { data: sanitizedRows as RmsApplicationWithDetails[], error };
 }
 
 export async function getApplication(id: string) {
-  const { data, error } = await supabase
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+
+  const { data, error } = await client
     .from('rms_applications' as never)
     .select(`
       *,
@@ -1009,6 +1068,21 @@ export async function getApplication(id: string) {
     `)
     .eq('id', id)
     .single();
+  if (candidateSession && data) {
+    const row = data as any;
+    return {
+      data: {
+        ...row,
+        screened_by: null,
+        screening_remarks: null,
+        interview_invited_by: null,
+        final_selection_by: null,
+        assigned_hr_id: null,
+        job_posting: row.job_posting ? sanitizePublicJob(hydrateJob(row.job_posting)) : row.job_posting,
+      } as RmsApplicationWithDetails,
+      error,
+    };
+  }
   return { data: data as RmsApplicationWithDetails | null, error };
 }
 
@@ -1196,7 +1270,6 @@ export async function createApplication(payload: {
         .select()
         .eq('candidate_id', payload.candidate_id)
         .eq('job_posting_id', payload.job_posting_id)
-        .or('is_trashed.is.null,is_trashed.eq.false')
         .maybeSingle();
 
       if (racedApp) {
@@ -1399,14 +1472,13 @@ export async function listAvailableSlots(
     try {
       const { data: jobData } = await client
         .from('rms_job_postings' as never)
-        .select('id, title, interview_booking_enabled, vacancy_allocations')
+        .select('id, title, vacancy_allocations')
         .eq('id', jobPostingId)
         .maybeSingle();
 
       if (jobData) {
         const alloc = ((jobData as any).vacancy_allocations || {}) as VacancyAllocationsConfig;
-        const status: PositionInterviewStatus = alloc.interview_status ||
-          ((jobData as any).interview_booking_enabled === false ? 'paused' : 'active');
+        const status: PositionInterviewStatus = alloc.interview_status || 'active';
         const reason: string = alloc.interview_status_reason || '';
         const effectiveDate: string = alloc.interview_effective_date || '';
         const expectedResumeDate: string = alloc.interview_expected_resume_date || '';
@@ -3860,7 +3932,7 @@ export async function listRescheduleRequests(status?: string): Promise<{ data: R
         candidate:rms_candidate_profiles(id, full_name, mobile),
         job_posting:rms_job_postings(id, title)
       ),
-      current_booking:rms_interview_bookings(id, slot_id, booked_at, attendance_status),
+      current_booking:rms_interview_bookings(id, slot_id, booked_at, attendance_status, reschedule_count, reattempt_reschedule_count, is_reattempt, slot:rms_interview_slots(id, slot_date, slot_time, mode, location_or_link)),
       requested_slot:rms_interview_slots(id, slot_date, slot_time, mode, location_or_link)
     `)
     .order('created_at', { ascending: false });
@@ -3945,15 +4017,18 @@ export async function listNoShowRequests(): Promise<{ data: any[]; error: string
 export async function reviewNoShowRequest(
   requestId: string,
   action: 'approve' | 'reject',
-  remarks?: string
+  remarks?: string,
+  emergencyException = false,
 ): Promise<{ data: any; error: string | null }> {
   const { data, error } = await (supabase.rpc as any)('rms_review_no_show_request', {
     p_request_id: requestId,
     p_action: action,
     p_remarks: remarks || '',
+    p_emergency_exception: emergencyException,
   });
 
   if (error) return { data: null, error: error.message };
+  if (data && data.success === false) return { data: null, error: data.error || 'Failed to review no-show request.' };
   return { data, error: null };
 }
 
@@ -4429,7 +4504,7 @@ export async function requestCandidateReschedule(
   try {
     const { data: currentBooking } = await client
       .from('rms_interview_bookings')
-      .select('id, slot_id, attendance_status, reschedule_count, is_reattempt, slot:rms_interview_slots(slot_date, slot_time, duration_minutes)')
+      .select('id, slot_id, attendance_status, reschedule_count, reattempt_reschedule_count, is_reattempt, slot:rms_interview_slots(slot_date, slot_time, duration_minutes)')
       .eq('id', bookingId)
       .maybeSingle();
 
@@ -4449,12 +4524,13 @@ export async function requestCandidateReschedule(
         const hoursRemaining = (slotDateTime.getTime() - Date.now()) / (1000 * 60 * 60);
 
         const count = currentBooking.reschedule_count || 0;
+        const reattemptCount = Number((currentBooking as any).reattempt_reschedule_count || 0);
         const isReattempt = Boolean((currentBooking as any).is_reattempt);
 
-        // Independent backend enforcement:
-        // 1st & 2nd request: Self-Service (if >= 24h away)
-        // 3rd+ request, or reattempt >= 1, or < 24h until interview: MANDATORY Admin Approval
-        if (hoursRemaining < 24 || (!isReattempt && count >= 2) || (isReattempt && count >= 1)) {
+        // Independent backend enforcement with separated reattempt counter:
+        // Standard: 1st & 2nd request Self-Service (>= 24h); 3rd+ requires Admin Approval.
+        // Approved No-Show Reattempt: 1 Self-Service reschedule allowed independently.
+        if (hoursRemaining < 24 || (!isReattempt && count >= 2) || (isReattempt && reattemptCount >= 1)) {
           requiresAdminApproval = true;
         }
       }
@@ -4537,16 +4613,67 @@ export async function changeJobRecruitmentMode(
   jobPostingId: string,
   newMode: InterviewWorkflowMode,
   applyScope: 'new_only' | 'new_and_eligible_unprocessed',
-  reason: string
-): Promise<{ data: { success: boolean; old_mode?: InterviewWorkflowMode; new_mode?: InterviewWorkflowMode; affected_applications?: number; error?: string } | null; error: string | null }> {
-  const { data, error } = await (supabase.rpc as any)('rms_change_job_recruitment_mode', {
-    p_job_posting_id: jobPostingId,
-    p_new_mode: newMode,
-    p_apply_scope: applyScope,
-    p_reason: reason.trim(),
-  });
+  reasonCodeOrReason: RecruitmentModeSwitchReasonCode | string,
+  remarks?: string,
+  includeInvitedUnbooked = false,
+): Promise<{
+  data: {
+    success: boolean;
+    batch_id?: string;
+    old_mode?: InterviewWorkflowMode;
+    new_mode?: InterviewWorkflowMode;
+    affected_applications?: number;
+    invited_unbooked_migrated?: number;
+    reason_code?: string;
+    reason_label?: string;
+    error?: string;
+  } | null;
+  error: string | null;
+}> {
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session?.user) {
+    return {
+      data: null,
+      error: 'Authentication required: Please sign in with an authorized HR or Admin account before switching recruitment mode.',
+    };
+  }
 
-  if (error) return { data: null, error: error.message };
+  const trimmedInput = reasonCodeOrReason?.trim() || '';
+  if (!trimmedInput) {
+    return { data: null, error: 'Please select a mandatory reason before switching interview workflow mode.' };
+  }
+
+  const isCode = isValidRecruitmentModeSwitchReasonCode(trimmedInput);
+  const reasonCode: RecruitmentModeSwitchReasonCode | null = isCode ? trimmedInput : null;
+  const reasonLabel = isCode ? getRecruitmentModeSwitchReasonLabel(trimmedInput) : '';
+  const trimmedRemarks = remarks?.trim() || null;
+
+  if (reasonCode === 'other' && !trimmedRemarks) {
+    return { data: null, error: 'Additional remarks are mandatory when "Other" reason is selected.' };
+  }
+
+  const composedReason = isCode
+    ? (trimmedRemarks ? `${reasonLabel} — ${trimmedRemarks}` : reasonLabel)
+    : trimmedInput;
+
+  const { data, error } = await withTransientFetchRetry(() =>
+    (supabase.rpc as any)('rms_change_job_recruitment_mode', {
+      p_job_posting_id: jobPostingId,
+      p_new_mode: newMode,
+      p_apply_scope: applyScope,
+      p_reason: composedReason,
+      p_reason_code: reasonCode,
+      p_remarks: trimmedRemarks,
+      p_include_invited_unbooked: includeInvitedUnbooked,
+    }),
+  );
+
+  if (error) {
+    return {
+      data: null,
+      error: formatApiNetworkError(error.message, 'Failed to switch recruitment workflow mode'),
+    };
+  }
   if (data && (data as any).success === false) {
     return { data: data as any, error: (data as any).error || 'Failed to switch recruitment workflow mode.' };
   }
@@ -4560,18 +4687,20 @@ export async function changeJobRecruitmentMode(
 }
 
 export async function listJobRecruitmentModeAudit(jobPostingId: string) {
-  const { data, error } = await supabase
-    .from('rms_job_recruitment_mode_audit' as never)
-    .select('*')
-    .eq('job_posting_id', jobPostingId)
-    .order('changed_at', { ascending: false });
+  const { data, error } = await withTransientFetchRetry(() =>
+    supabase
+      .from('rms_job_recruitment_mode_audit' as never)
+      .select('*')
+      .eq('job_posting_id', jobPostingId)
+      .order('changed_at', { ascending: false }),
+  );
 
   return { data: (data ?? []) as RmsJobRecruitmentModeAudit[], error };
 }
 
 export async function screenApplication(
   applicationId: string,
-  action: 'shortlist' | 'reject' | 'request_more_info' | 'internal_remark',
+  action: 'shortlist' | 'on_hold' | 'reject' | 'request_more_info' | 'internal_remark',
   remarks?: string
 ): Promise<{ data: { success: boolean; screening_status?: string; status?: string; error?: string } | null; error: string | null }> {
   const { data, error } = await (supabase.rpc as any)('rms_screen_application', {
@@ -4651,6 +4780,66 @@ export async function listApplicationScreeningLogs(applicationId: string) {
     .order('created_at', { ascending: false });
 
   return { data: (data ?? []) as RmsApplicationScreeningLog[], error };
+}
+
+export async function previewRecruitmentModeMigration(
+  jobPostingId: string,
+  targetMode: InterviewWorkflowMode,
+) {
+  const { data, error } = await (supabase.rpc as any)('rms_preview_recruitment_mode_migration', {
+    p_job_posting_id: jobPostingId,
+    p_new_mode: targetMode,
+  });
+  if (error) return { data: null, error: error.message };
+  if (data && data.success === false) return { data: null, error: data.error || 'Preview failed.' };
+  return { data, error: null };
+}
+
+export async function switchCandidateWorkflowMode(
+  applicationId: string,
+  newMode: InterviewWorkflowMode,
+  reason: string,
+  invitationHandling: 'keep' | 'revoke' = 'keep',
+) {
+  const { data, error } = await (supabase.rpc as any)('rms_switch_candidate_workflow_mode', {
+    p_application_id: applicationId,
+    p_new_mode: newMode,
+    p_reason: reason.trim(),
+    p_invitation_handling: invitationHandling,
+  });
+  if (error) return { data: null, error: error.message };
+  if (data && data.success === false) return { data: null, error: data.error || 'Workflow override failed.' };
+  return { data, error: null };
+}
+
+export async function grantApplicationFeeWaiver(
+  applicationId: string,
+  paymentType: 'application_fee' | 'onboarding_fee',
+  reason: string,
+) {
+  const { data, error } = await (supabase.rpc as any)('rms_grant_fee_waiver', {
+    p_application_id: applicationId,
+    p_payment_type: paymentType,
+    p_reason: reason.trim(),
+  });
+  if (error) return { data: null, error: error.message };
+  if (data && data.success === false) return { data: null, error: data.error || 'Fee waiver failed.' };
+  return { data, error: null };
+}
+
+export async function adminReassignInterviewSlot(
+  bookingId: string,
+  newSlotId: string,
+  reason: string,
+) {
+  const { data, error } = await (supabase.rpc as any)('rms_admin_reassign_slot', {
+    p_booking_id: bookingId,
+    p_new_slot_id: newSlotId,
+    p_reason: reason.trim(),
+  });
+  if (error) return { data: null, error: error.message };
+  if (data && data.success === false) return { data: null, error: data.error || 'Slot reassignment failed.' };
+  return { data, error: null };
 }
 
 export async function listApplicationInterviewInvitations(applicationId: string) {

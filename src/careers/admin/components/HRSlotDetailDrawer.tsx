@@ -31,10 +31,12 @@ export type SlotWithBookings = RmsInterviewSlot & {
 
 interface HRSlotDetailDrawerProps {
   slot: SlotWithBookings | null;
+  allSlots?: RmsInterviewSlot[];
   onClose: () => void;
   onEdit: (slot: SlotWithBookings) => void;
   onSaveMeetLink: (bookingId: string, link: string) => Promise<void>;
   onUpdateAttendance: (slotId: string, bookingId: string, status: 'present' | 'absent') => Promise<void>;
+  onReassignSlot?: (bookingId: string, newSlotId: string, reason: string) => Promise<void>;
   savingMeetLinkId: string | null;
   meetLinkMsg: { id: string; success: boolean; text: string } | null;
   attendanceLoading: string | null;
@@ -42,10 +44,12 @@ interface HRSlotDetailDrawerProps {
 
 export default function HRSlotDetailDrawer({
   slot,
+  allSlots = [],
   onClose,
   onEdit,
   onSaveMeetLink,
   onUpdateAttendance,
+  onReassignSlot,
   savingMeetLinkId,
   meetLinkMsg,
   attendanceLoading,
@@ -53,6 +57,10 @@ export default function HRSlotDetailDrawer({
   const navigate = useNavigate();
   const [copiedLink, setCopiedLink] = useState(false);
   const [inlineLinks, setInlineLinks] = useState<Record<string, string>>({});
+  const [reassigningBookingId, setReassigningBookingId] = useState<string | null>(null);
+  const [targetSlotId, setTargetSlotId] = useState('');
+  const [reassignReason, setReassignReason] = useState('');
+  const [submittingReassign, setSubmittingReassign] = useState(false);
 
   if (!slot) return null;
 
@@ -343,18 +351,82 @@ export default function HRSlotDetailDrawer({
                           </button>
                         </div>
 
-                        <button
-                          onClick={() => {
-                            onClose();
-                            navigate(`/admin/rms/interview/${b.id}`);
-                          }}
-                          className="flex items-center gap-1 px-3 py-1 bg-primary-900 hover:bg-primary-800 text-white text-xs font-bold rounded-lg shadow-xs transition-colors"
-                        >
-                          <Video className="w-3.5 h-3.5 text-amber-400" />
-                          Launch Cockpit
-                          <ChevronRight className="w-3.5 h-3.5" />
-                        </button>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          {onReassignSlot && b.attendance_status !== 'present' && b.attendance_status !== 'rescheduled' && b.attendance_status !== 'cancelled' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReassigningBookingId(prev => (prev === b.id ? null : b.id));
+                                setTargetSlotId('');
+                                setReassignReason('');
+                              }}
+                              className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold rounded-lg transition-colors"
+                            >
+                              Reassign Slot
+                            </button>
+                          )}
+                          <button
+                            onClick={() => {
+                              onClose();
+                              navigate(`/admin/rms/interview/${b.id}`);
+                            }}
+                            className="flex items-center gap-1 px-3 py-1 bg-primary-900 hover:bg-primary-800 text-white text-xs font-bold rounded-lg shadow-xs transition-colors"
+                          >
+                            <Video className="w-3.5 h-3.5 text-amber-400" />
+                            Launch Cockpit
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
+
+                      {reassigningBookingId === b.id && onReassignSlot && (
+                        <div className="p-3 bg-indigo-50/70 border border-indigo-200 rounded-xl space-y-2 text-xs">
+                          <p className="font-bold text-indigo-950">Admin Direct Slot Reassignment (Immutable Audit)</p>
+                          <select
+                            value={targetSlotId}
+                            onChange={e => setTargetSlotId(e.target.value)}
+                            className="w-full border border-indigo-200 rounded-lg px-2.5 py-1.5 bg-white text-primary-900"
+                          >
+                            <option value="">Select open replacement slot...</option>
+                            {allSlots
+                              .filter(s => s.id !== slot.id && s.status === 'open' && (s.booked_count || 0) < (s.capacity || 1))
+                              .map(s => (
+                                <option key={s.id} value={s.id}>
+                                  {s.slot_date} {s.slot_time} · {s.interviewer_name || 'Panel'} ({(s.capacity || 1) - (s.booked_count || 0)} left)
+                                </option>
+                              ))}
+                          </select>
+                          <input
+                            type="text"
+                            value={reassignReason}
+                            onChange={e => setReassignReason(e.target.value)}
+                            placeholder="Mandatory audit reason (e.g., Panelist unavailable)..."
+                            className="w-full border border-indigo-200 rounded-lg px-2.5 py-1.5 bg-white"
+                          />
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setReassigningBookingId(null)}
+                              className="px-2.5 py-1 border border-indigo-200 bg-white rounded-lg text-indigo-800 font-semibold"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={submittingReassign || !targetSlotId || !reassignReason.trim()}
+                              onClick={async () => {
+                                setSubmittingReassign(true);
+                                await onReassignSlot(b.id, targetSlotId, reassignReason.trim());
+                                setSubmittingReassign(false);
+                                setReassigningBookingId(null);
+                              }}
+                              className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg disabled:opacity-50"
+                            >
+                              {submittingReassign ? 'Reassigning...' : 'Confirm Swap'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}

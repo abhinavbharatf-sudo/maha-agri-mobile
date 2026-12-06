@@ -192,9 +192,9 @@ test.describe('MAHA-AGRI RMS — Interview Management Automated QA Suite', () =>
     const activeTab = page.locator('button', { hasText: /Reschedules/i });
     await expect(activeTab).toBeVisible();
 
-    // 2. Verify Administrative Draft Notice Banner
-    const draftNotice = page.getByText(/Draft.*Pending Administrative Approval/i).first();
-    await expect(draftNotice).toBeVisible();
+    // 2. Verify Active Policy Notice Banner (Draft removed)
+    const policyNotice = page.getByText(/Active Enterprise Policy/i).first();
+    await expect(policyNotice).toBeVisible();
 
     // 3. Verify Sub-filter tabs (Pending Review, Approved Swaps, etc.)
     await expect(page.getByRole('button', { name: /Pending Review/i })).toBeVisible();
@@ -215,9 +215,9 @@ test.describe('MAHA-AGRI RMS — Interview Management Automated QA Suite', () =>
     const activeTab = page.locator('button', { hasText: /No-Shows/i });
     await expect(activeTab).toBeVisible();
 
-    // 2. Verify Policy Banner
-    const draftNotice = page.getByText(/Draft.*Pending Administrative Approval/i).first();
-    await expect(draftNotice).toBeVisible();
+    // 2. Verify Policy Banner (Draft removed)
+    const policyNotice = page.getByText(/Active Enterprise Policy/i).first();
+    await expect(policyNotice).toBeVisible();
 
     // 3. Mask PII and take screenshot
     await maskCandidatePII(page);

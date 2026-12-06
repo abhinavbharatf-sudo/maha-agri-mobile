@@ -240,8 +240,8 @@ export async function requestCandidateReschedule(
     return {
       success: result.success === true,
       new_booking_id: result.request_id || result.new_booking_id,
-      requires_approval: true,
-      message: result.message || (result.success ? 'Reschedule request submitted successfully' : result.error || 'Failed to reschedule'),
+      requires_approval: result.requires_approval === true || result.auto_approved === false,
+      message: result.message || (result.success ? 'Reschedule request processed successfully' : result.error || 'Failed to reschedule'),
     };
   } catch (err: any) {
     console.error('[interviewSessionsApi] Reschedule request exception:', err);
@@ -290,7 +290,7 @@ export async function markBookingNoShow(
 export async function submitNoShowReattemptRequest(
   bookingId: string,
   reason: string
-): Promise<{ success: boolean; request_id?: string }> {
+): Promise<{ success: boolean; request_id?: string; message?: string }> {
   try {
     const client = await getClient();
     const { data, error } = await (client.rpc as any)('rms_submit_no_show_reattempt_request', {
@@ -300,17 +300,18 @@ export async function submitNoShowReattemptRequest(
 
     if (error) {
       console.error('[interviewSessionsApi] Error submitting no-show reattempt:', error);
-      return { success: false };
+      return { success: false, message: error.message };
     }
 
     const result = typeof data === 'object' && data !== null ? data : {};
     return {
       success: result.success === true,
       request_id: result.request_id,
+      message: result.message || result.error,
     };
-  } catch (err) {
+  } catch (err: any) {
     console.error('[interviewSessionsApi] Exception submitting no-show reattempt:', err);
-    return { success: false };
+    return { success: false, message: err?.message || 'Failed to submit reattempt appeal' };
   }
 }
 

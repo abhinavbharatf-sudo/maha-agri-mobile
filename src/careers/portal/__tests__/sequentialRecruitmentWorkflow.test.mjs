@@ -122,7 +122,7 @@ describe('MAHA-AGRI RMS — Strict Sequential Recruitment Workflow & Lifecycle S
         booking_status: 'confirmed',
         attendance_status: null,
         slot: {
-          slot_date: '2026-12-05',
+          slot_date: '2099-12-05',
           slot_time: '10:00:00',
           mode: 'offline',
           location_or_link: 'Pune Agri Center',

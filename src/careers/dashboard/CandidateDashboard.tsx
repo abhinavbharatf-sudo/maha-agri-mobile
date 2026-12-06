@@ -217,6 +217,7 @@ export default function CandidateDashboard() {
     ((activeApp?.final_selection_status === 'on_hold' || activeApp?.status === 'under_review') &&
       Boolean((activeApp as any)?.final_selection_remarks?.includes('[Waitlisted]')));
   const isOnHold = !isWaitlisted && (activeApp?.status === 'under_review' || activeApp?.final_selection_status === 'on_hold');
+  const isFurtherEvaluation = activeApp?.final_selection_status === 'further_evaluation';
   const isRejected = activeApp?.status === 'rejected' || activeApp?.final_selection_status === 'rejected';
 
   // Strict Authoritative Active Applications Classification (White-list & Terminal Logic)
@@ -339,7 +340,9 @@ export default function CandidateDashboard() {
       statusTone = 'completed';
       switch (stage.id) {
         case 'application_submitted': statusText = 'Submitted ✓'; break;
-        case 'application_payment': statusText = 'Paid ✓'; break;
+        case 'application_payment':
+          statusText = stage.statusBadge === 'Application Fee Waived' ? 'Fee Waived ✓' : 'Paid ✓';
+          break;
         case 'interview_process': statusText = 'Completed ✓'; break;
         case 'selection_result': statusText = 'Selected ✓'; break;
         case 'document_verification': statusText = 'Verified ✓'; break;
@@ -352,12 +355,18 @@ export default function CandidateDashboard() {
     } else if (isNotApplicable) {
       statusTone = 'completed';
       if (stage.id === 'application_payment') {
-        statusText = 'Fee Exempt ✓';
+        statusText = 'No Fee ✓';
       } else if (stage.id === 'onboarding_process') {
         statusText = 'Fee Waived ✓';
       } else {
         statusText = 'Exempt ✓';
       }
+    } else if (stage.state === 'rejected') {
+      statusTone = 'special';
+      statusText = stage.statusBadge || 'Not Selected';
+    } else if (stage.state === 'on_hold') {
+      statusTone = 'special';
+      statusText = stage.statusBadge || 'On Hold';
     } else if (stage.id === 'selection_result') {
       if (isWaitlisted) {
         statusTone = 'special';
@@ -365,6 +374,9 @@ export default function CandidateDashboard() {
       } else if (isOnHold) {
         statusTone = 'special';
         statusText = 'Committee Review';
+      } else if (isFurtherEvaluation || stage.statusBadge === 'Further Evaluation Required') {
+        statusTone = 'current';
+        statusText = 'Further Evaluation Required';
       } else if (isRejected) {
         statusTone = 'special';
         statusText = 'Not Selected';
@@ -415,9 +427,9 @@ export default function CandidateDashboard() {
     let displayTitle = stage.title;
     switch (stage.id) {
       case 'application_submitted': displayTitle = 'Application Submitted'; break;
-      case 'application_payment': displayTitle = 'Application Payment'; break;
+      case 'application_payment': displayTitle = 'Application Fee Payment'; break;
       case 'interview_process': displayTitle = 'Interview Process'; break;
-      case 'selection_result': displayTitle = 'Selection Decision'; break;
+      case 'selection_result': displayTitle = 'Final Evaluation & Selection'; break;
       case 'document_verification': displayTitle = 'Document Verification'; break;
       case 'provisional_call_letter': displayTitle = 'Provisional Call Letter'; break;
       case 'onboarding_process': displayTitle = 'Onboarding Process'; break;
@@ -1309,7 +1321,7 @@ export default function CandidateDashboard() {
                       : activeApp.screening_status === 'info_submitted'
                       ? 'Clarification submitted. HR is reviewing your response before issuing the interview invitation.'
                       : activeApp.screening_status === 'rejected'
-                      ? (activeApp.screening_remarks || 'Following HR screening, this application was not shortlisted.')
+                      ? 'Following HR screening, this application was not shortlisted.'
                       : activeApp.interview_invitation_status === 'sent'
                       ? `Official WhatsApp Interview Invitation active${activeApp.interview_invitation_expires_at ? ` until ${new Date(activeApp.interview_invitation_expires_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ''}.`
                       : activeApp.interview_invitation_status === 'expired'
@@ -1496,7 +1508,19 @@ export default function CandidateDashboard() {
                       }`}
                     >
                       {/* Node Circle */}
-                      {isSatisfied ? (
+                      {stage.state === 'rejected' ? (
+                        <div className={`w-8 h-8 rounded-full bg-rose-600 text-white flex items-center justify-center font-bold shadow-xs ${
+                          isInspected ? 'ring-4 ring-rose-200' : ''
+                        }`}>
+                          <X className="w-4 h-4 stroke-[2.5]" />
+                        </div>
+                      ) : stage.state === 'on_hold' ? (
+                        <div className={`w-8 h-8 rounded-full bg-amber-500 text-white flex items-center justify-center font-bold shadow-xs ${
+                          isInspected ? 'ring-4 ring-amber-200' : ''
+                        }`}>
+                          <Clock className="w-4 h-4 stroke-[2.5]" />
+                        </div>
+                      ) : isSatisfied ? (
                         <div className={`w-8 h-8 rounded-full bg-emerald-600 text-white flex items-center justify-center font-bold shadow-xs transition-transform duration-200 group-hover:scale-110 ${
                           isInspected ? 'ring-4 ring-emerald-200' : ''
                         }`}>
@@ -1524,7 +1548,15 @@ export default function CandidateDashboard() {
                       </div>
 
                       {/* Stage Status / Pill */}
-                      {isSatisfied ? (
+                      {stage.state === 'rejected' ? (
+                        <span className="inline-block px-1.5 py-0.5 text-[9px] lg:text-[10px] font-bold rounded-full mt-1 bg-rose-100 text-rose-800 border border-rose-200">
+                          {details.statusText}
+                        </span>
+                      ) : stage.state === 'on_hold' ? (
+                        <span className="inline-block px-1.5 py-0.5 text-[9px] lg:text-[10px] font-bold rounded-full mt-1 bg-amber-100 text-amber-900 border border-amber-300">
+                          {details.statusText}
+                        </span>
+                      ) : isSatisfied ? (
                         <div className="text-[10px] font-semibold text-emerald-700 mt-0.5">
                           {details.statusText}
                         </div>
@@ -1556,6 +1588,10 @@ export default function CandidateDashboard() {
               <div className={`rounded-2xl p-4 sm:p-5 border ${
                 curInspectedStage.isLocked
                   ? 'bg-slate-50 border-slate-200'
+                  : curInspectedStage.state === 'rejected'
+                  ? 'bg-rose-50/70 border-rose-200'
+                  : curInspectedStage.state === 'on_hold'
+                  ? 'bg-amber-50/70 border-amber-300'
                   : curInspectedStage.state === 'completed' || curInspectedStage.state === 'not_applicable'
                   ? 'bg-emerald-50/50 border-emerald-200'
                   : curInspectedStage.state === 'action_required'
@@ -1567,6 +1603,10 @@ export default function CandidateDashboard() {
                     <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
                       curInspectedStage.isLocked
                         ? 'bg-slate-200 border-slate-300 text-slate-600'
+                        : curInspectedStage.state === 'rejected'
+                        ? 'bg-rose-600 border-rose-700 text-white'
+                        : curInspectedStage.state === 'on_hold'
+                        ? 'bg-amber-500 border-amber-600 text-white'
                         : curInspectedStage.state === 'completed'
                         ? 'bg-emerald-600 border-emerald-700 text-white'
                         : curInspectedStage.state === 'action_required'
@@ -1575,6 +1615,10 @@ export default function CandidateDashboard() {
                     }`}>
                       {curInspectedStage.isLocked ? (
                         <Lock className="w-5 h-5" />
+                      ) : curInspectedStage.state === 'rejected' ? (
+                        <X className="w-5 h-5 stroke-[2.5]" />
+                      ) : curInspectedStage.state === 'on_hold' ? (
+                        <Clock className="w-5 h-5" />
                       ) : curInspectedStage.state === 'completed' ? (
                         <Check className="w-5 h-5 stroke-[2.5]" />
                       ) : curInspectedStage.state === 'action_required' ? (
@@ -1607,13 +1651,27 @@ export default function CandidateDashboard() {
                         )}
                       </div>
                       <h3 className="text-base font-bold text-slate-900">
-                        {curInspectedStage.id === 'selection_result' ? 'Selection Decision' : curInspectedStage.title}
+                        {curInspectedStage.id === 'selection_result' ? 'Final Evaluation & Selection' : curInspectedStage.title}
                       </h3>
                       <p className="text-xs text-slate-600 leading-relaxed max-w-3xl pt-0.5">
                         {curInspectedStage.isLocked
                           ? (curInspectedStage.lockReason || PREREQUISITE_LOCK_MESSAGES[curInspectedStage.id] || 'This stage is locked until previous prerequisite stages are fulfilled.')
                           : curInspectedStage.description}
                       </p>
+                      {curInspectedStage.id === 'application_payment' && curInspectedStage.details && (
+                        <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-slate-700">
+                          {Boolean(curInspectedStage.details.transactionRef) && (
+                            <span className="font-mono bg-white border border-slate-200 px-2 py-0.5 rounded">
+                              Transaction Ref: {String(curInspectedStage.details.transactionRef)}
+                            </span>
+                          )}
+                          {Boolean(curInspectedStage.details.paymentDate) && (
+                            <span className="bg-white border border-slate-200 px-2 py-0.5 rounded">
+                              Date: {formatRecruitmentDate(String(curInspectedStage.details.paymentDate))}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
 

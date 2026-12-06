@@ -22,15 +22,17 @@ import {
   listAllJobs, upsertJob, listWorkflowTemplates, archiveJob, duplicateJob,
   setJobStatus, toggleJobFeatured, toggleJobUrgent, reorderJobs,
   bulkJobStatus, bulkArchiveJobs, getJobStats, getJobAnalytics,
-  getJobHealth, changeJobRecruitmentMode, listJobRecruitmentModeAudit, type JobHealthData,
+  getJobHealth, changeJobRecruitmentMode, listJobRecruitmentModeAudit,
+  previewRecruitmentModeMigration, type JobHealthData, type RecruitmentModeMigrationPreview,
 } from '../lib/api';
 import type {
   RmsJobPosting, RmsWorkflowTemplate, RmsWorkflowStage, RmsJobStats, RmsJobAnalytics,
-  InterviewWorkflowMode, RmsJobRecruitmentModeAudit,
+  InterviewWorkflowMode, RecruitmentModeSwitchReasonCode, RmsJobRecruitmentModeAudit,
 } from '../lib/types';
 import {
-  EMPLOYMENT_TYPE_LABELS, JOB_STATUS_OPTIONS, JOB_STATUS_CONFIG,
+  EMPLOYMENT_TYPE_LABELS, JOB_STATUS_OPTIONS, JOB_STATUS_CONFIG, RECRUITMENT_MODE_SWITCH_REASONS,
 } from '../lib/constants';
+import { formatApiNetworkError } from '../lib/api';
 import {
   validateVacancyAllocations,
 } from '../lib/vacancyCalculator';
@@ -77,6 +79,12 @@ const EMPTY_JOB: Partial<RmsJobPosting> = {
   multiple_locations_config: null,
   auto_calculate_vacancies: false,
   interview_workflow_mode: 'hr_screening',
+  application_type: 'free',
+  fee_exemption_enabled: false,
+  fee_exemption_categories: [],
+  interview_booking_start_date: null,
+  interview_booking_end_date: null,
+  invitation_validity_days: 5,
   questionnaire: null,
 };
 
@@ -210,8 +218,34 @@ export default function HRJobPostingEditor() {
   // Per-Job Interview Workflow Mode switching state
   const [originalWorkflowMode, setOriginalWorkflowMode] = useState<InterviewWorkflowMode | null>(null);
   const [modeSwitchScope, setModeSwitchScope] = useState<'new_only' | 'new_and_eligible_unprocessed'>('new_only');
-  const [modeSwitchReason, setModeSwitchReason] = useState('');
+  const [modeSwitchReasonCode, setModeSwitchReasonCode] = useState<RecruitmentModeSwitchReasonCode | ''>('');
+  const [modeSwitchRemarks, setModeSwitchRemarks] = useState('');
+  const [showOptionalRemarks, setShowOptionalRemarks] = useState(false);
   const [modeAuditLogs, setModeAuditLogs] = useState<RmsJobRecruitmentModeAudit[]>([]);
+  const [includeInvitedUnbooked, setIncludeInvitedUnbooked] = useState(false);
+  const [migrationPreview, setMigrationPreview] = useState<RecruitmentModeMigrationPreview | null>(null);
+  const [loadingMigrationPreview, setLoadingMigrationPreview] = useState(false);
+
+  useEffect(() => {
+    const jobId = formData.id;
+    const nextMode = (formData.interview_workflow_mode || 'hr_screening') as InterviewWorkflowMode;
+    const hasSwitch = Boolean(jobId && originalWorkflowMode && nextMode !== originalWorkflowMode);
+    if (!hasSwitch || modeSwitchScope !== 'new_and_eligible_unprocessed' || !jobId) {
+      setMigrationPreview(null);
+      return;
+    }
+    let cancelled = false;
+    setLoadingMigrationPreview(true);
+    previewRecruitmentModeMigration(jobId, nextMode).then(res => {
+      if (!cancelled) {
+        setMigrationPreview(res.data ?? null);
+        setLoadingMigrationPreview(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [formData.id, formData.interview_workflow_mode, originalWorkflowMode, modeSwitchScope]);
 
   // Quick action menu
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
@@ -346,8 +380,26 @@ export default function HRJobPostingEditor() {
       }
     }
 
+    // Validate mid-campaign mode switch before entering async save flow
+    const isModeSwitchPending = Boolean(
+      formData.id &&
+      originalWorkflowMode &&
+      (formData.interview_workflow_mode || 'hr_screening') !== originalWorkflowMode
+    );
+    if (isModeSwitchPending) {
+      if (!modeSwitchReasonCode) {
+        setActiveTab('workflow');
+        return setError('Please select a reason from the dropdown before switching the interview workflow mode.');
+      }
+      if (modeSwitchReasonCode === 'other' && !modeSwitchRemarks.trim()) {
+        setActiveTab('workflow');
+        return setError('Additional remarks are mandatory when "Other" is selected as the switch reason.');
+      }
+    }
+
     setSaving(true);
     setError(null);
+    try {
 
     // Auto-commit any pending inputs that the user typed but didn't click "Add" for
     let currentEligibility = Array.isArray(formData.eligibility_criteria)
@@ -381,8 +433,15 @@ export default function HRJobPostingEditor() {
       setDocInput('');
     }
 
+    const resolvedAppType = (Number(formData.application_fee_amount ?? 0) > 0 ? 'paid' : 'free') as 'free' | 'paid';
     const payload = {
       ...formData,
+      application_type: resolvedAppType,
+      fee_exemption_enabled: Boolean(formData.fee_exemption_enabled),
+      fee_exemption_categories: Array.isArray(formData.fee_exemption_categories)
+        ? formData.fee_exemption_categories
+        : [],
+      invitation_validity_days: Math.max(1, Number(formData.invitation_validity_days ?? 5) || 5),
       interview_workflow_mode: (formData.interview_workflow_mode || 'hr_screening') as InterviewWorkflowMode,
       eligibility_criteria: currentEligibility,
       skills_required: currentSkills,
@@ -397,29 +456,37 @@ export default function HRJobPostingEditor() {
 
     // Enforce audited RPC transition when modifying an existing job's interview workflow mode
     if (formData.id && originalWorkflowMode && payload.interview_workflow_mode !== originalWorkflowMode) {
-      if (!modeSwitchReason.trim()) {
-        setSaving(false);
+      if (!modeSwitchReasonCode) {
         setActiveTab('workflow');
-        return setError('A mandatory reason is required to switch the interview workflow mode on an existing position.');
+        return setError('Please select a reason from the dropdown before switching the interview workflow mode.');
+      }
+      if (modeSwitchReasonCode === 'other' && !modeSwitchRemarks.trim()) {
+        setActiveTab('workflow');
+        return setError('Additional remarks are mandatory when "Other" is selected as the switch reason.');
       }
       const modeRes = await changeJobRecruitmentMode(
         formData.id,
         payload.interview_workflow_mode,
         modeSwitchScope,
-        modeSwitchReason.trim()
+        modeSwitchReasonCode,
+        modeSwitchRemarks.trim() || undefined,
+        includeInvitedUnbooked,
       );
       if (modeRes.error) {
-        setSaving(false);
         setActiveTab('workflow');
         return setError(modeRes.error);
       }
       setOriginalWorkflowMode(payload.interview_workflow_mode);
-      setModeSwitchReason('');
+      setModeSwitchReasonCode('');
+      setModeSwitchRemarks('');
+      setShowOptionalRemarks(false);
+      setIncludeInvitedUnbooked(false);
+      setMigrationPreview(null);
       listJobRecruitmentModeAudit(formData.id).then(res => setModeAuditLogs(res.data ?? []));
     }
     if (!payload.id && !payload.created_by) {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (user?.id) payload.created_by = user.id;
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session?.user?.id) payload.created_by = session.user.id;
     }
     if (payload.vacancy_level) {
       payload.vacancy_allocations = {
@@ -450,12 +517,12 @@ export default function HRJobPostingEditor() {
       delete (payload as any).multiple_locations_config;
     }
     const { data: savedJob, error: err } = await upsertJob(payload);
-    setSaving(false);
-    if (err) return setError(err.message || 'Failed to save position. Please try again.');
+    if (err) return setError(formatApiNetworkError(err.message, 'Failed to save position. Please try again.'));
 
     showSuccess('Changes saved successfully.');
     if (savedJob) {
       setFormData(savedJob);
+      setOriginalWorkflowMode(savedJob.interview_workflow_mode || payload.interview_workflow_mode || 'hr_screening');
       const autoBase = buildAutoSlugBase(savedJob.title || '', savedJob.department);
       setIsSlugManuallyEdited(Boolean(savedJob.slug && (savedJob.id || savedJob.slug !== autoBase)));
       broadcastJobUpdate(savedJob);
@@ -471,6 +538,12 @@ export default function HRJobPostingEditor() {
       if (currentIdx >= 0 && currentIdx < FORM_TABS.length - 1) {
         setActiveTab(FORM_TABS[currentIdx + 1].id);
       }
+    }
+    } catch (unexpectedErr: unknown) {
+      const rawMsg = unexpectedErr instanceof Error ? unexpectedErr.message : String(unexpectedErr);
+      setError(formatApiNetworkError(rawMsg, 'Failed to save position. Please try again.'));
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -543,7 +616,9 @@ export default function HRJobPostingEditor() {
     });
     setOriginalWorkflowMode(job.interview_workflow_mode || 'hr_screening');
     setModeSwitchScope('new_only');
-    setModeSwitchReason('');
+    setModeSwitchReasonCode('');
+    setModeSwitchRemarks('');
+    setShowOptionalRemarks(false);
     setModeAuditLogs([]);
     if (job.id) {
       listJobRecruitmentModeAudit(job.id).then(res => setModeAuditLogs(res.data ?? []));
@@ -1090,19 +1165,136 @@ export default function HRJobPostingEditor() {
                   setFormData={setFormData}
                 />
 
-                {/* Fees Grid */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-3.5 sm:p-4 bg-amber-50/70 rounded-xl border border-amber-200">
-                  <div>
-                    <label className="block text-xs font-semibold text-amber-900 mb-1.5">Application Fee (₹) — 0 for Free</label>
-                    <input type="number" min="0" step="1" value={formData.application_fee_amount ?? 0}
-                      onChange={e => set('application_fee_amount', parseFloat(e.target.value) || 0)}
-                      className="w-full border border-amber-200 rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:border-amber-400 bg-white" />
+                {/* Application Fee Type, Exemption & Booking Window */}
+                <div className="p-3.5 sm:p-4 bg-amber-50/70 rounded-xl border border-amber-200 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-amber-950 uppercase tracking-wide">Application Type &amp; Fee Configuration</span>
+                    <div className="inline-flex rounded-lg border border-amber-300 bg-white p-0.5 text-xs font-semibold">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFormData(f => ({ ...f, application_type: 'free', application_fee_amount: 0 }));
+                        }}
+                        className={`px-3 py-1 rounded-md transition-colors ${(Number(formData.application_fee_amount ?? 0) === 0 && (formData.application_type || 'free') === 'free') ? 'bg-emerald-600 text-white' : 'text-amber-900 hover:bg-amber-50'}`}
+                      >
+                        Free (₹0)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFormData(f => ({
+                            ...f,
+                            application_type: 'paid',
+                            application_fee_amount: Number(f.application_fee_amount ?? 0) > 0 ? f.application_fee_amount : 200,
+                          }));
+                        }}
+                        className={`px-3 py-1 rounded-md transition-colors ${(Number(formData.application_fee_amount ?? 0) > 0 || formData.application_type === 'paid') ? 'bg-amber-600 text-white' : 'text-amber-900 hover:bg-amber-50'}`}
+                      >
+                        Paid Application
+                      </button>
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-amber-900 mb-1.5">Onboarding Fee (₹) — 0 for None</label>
-                    <input type="number" min="0" step="1" value={formData.onboarding_fee_amount ?? 0}
-                      onChange={e => set('onboarding_fee_amount', parseFloat(e.target.value) || 0)}
-                      className="w-full border border-amber-200 rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:border-amber-400 bg-white" />
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-amber-900 mb-1.5">Application Fee (₹) — 0 for Free</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        value={formData.application_fee_amount ?? 0}
+                        onChange={e => {
+                          const val = Math.max(0, parseFloat(e.target.value) || 0);
+                          setFormData(f => ({
+                            ...f,
+                            application_fee_amount: val,
+                            application_type: val > 0 ? 'paid' : 'free',
+                          }));
+                        }}
+                        className="w-full border border-amber-200 rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:border-amber-400 bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-amber-900 mb-1.5">Onboarding Fee (₹) — 0 for None</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        value={formData.onboarding_fee_amount ?? 0}
+                        onChange={e => set('onboarding_fee_amount', parseFloat(e.target.value) || 0)}
+                        className="w-full border border-amber-200 rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:border-amber-400 bg-white"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Fee Exemption Options */}
+                  <div className="pt-2 border-t border-amber-200/80 space-y-2">
+                    <label className="inline-flex items-center gap-2 text-xs font-semibold text-amber-950 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(formData.fee_exemption_enabled)}
+                        onChange={e => set('fee_exemption_enabled', e.target.checked)}
+                        className="rounded border-amber-400 text-amber-700"
+                      />
+                      Enable Category-Based / Discretionary Fee Exemption
+                    </label>
+                    {formData.fee_exemption_enabled && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] text-amber-800 mr-1">Exempted Categories:</span>
+                        {['SC', 'ST', 'PwBD', 'Women', 'EWS', 'Ex-Servicemen'].map(cat => {
+                          const cats = Array.isArray(formData.fee_exemption_categories) ? formData.fee_exemption_categories : [];
+                          const active = cats.includes(cat);
+                          return (
+                            <button
+                              key={cat}
+                              type="button"
+                              onClick={() => {
+                                const next = active ? cats.filter(c => c !== cat) : [...cats, cat];
+                                set('fee_exemption_categories', next);
+                              }}
+                              className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition-colors ${
+                                active ? 'bg-emerald-600 text-white border-emerald-700' : 'bg-white text-amber-900 border-amber-300 hover:bg-amber-100'
+                              }`}
+                            >
+                              {cat}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Interview Booking Window & Invitation Validity */}
+                  <div className="pt-2 border-t border-amber-200/80 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-amber-900 mb-1">Booking Window Start Date</label>
+                      <input
+                        type="date"
+                        value={formData.interview_booking_start_date ? String(formData.interview_booking_start_date).slice(0, 10) : ''}
+                        onChange={e => set('interview_booking_start_date', e.target.value || null)}
+                        className="w-full border border-amber-200 rounded-lg px-2.5 py-2 text-xs bg-white focus:outline-none focus:border-amber-400"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-amber-900 mb-1">Booking Window End Date</label>
+                      <input
+                        type="date"
+                        value={formData.interview_booking_end_date ? String(formData.interview_booking_end_date).slice(0, 10) : ''}
+                        onChange={e => set('interview_booking_end_date', e.target.value || null)}
+                        className="w-full border border-amber-200 rounded-lg px-2.5 py-2 text-xs bg-white focus:outline-none focus:border-amber-400"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-amber-900 mb-1">Invitation Validity (Days)</label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="30"
+                        value={formData.invitation_validity_days ?? 5}
+                        onChange={e => set('invitation_validity_days', Math.max(1, parseInt(e.target.value, 10) || 5))}
+                        className="w-full border border-amber-200 rounded-lg px-2.5 py-2 text-xs bg-white focus:outline-none focus:border-amber-400"
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -1385,24 +1577,6 @@ export default function HRJobPostingEditor() {
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <button
                       type="button"
-                      onClick={() => set('interview_workflow_mode', 'hr_screening')}
-                      className={`text-left p-3.5 rounded-xl border-2 transition-all ${
-                        (formData.interview_workflow_mode || 'hr_screening') === 'hr_screening'
-                          ? 'border-emerald-600 bg-emerald-50/70 shadow-xs'
-                          : 'border-primary-100 hover:border-primary-300 bg-white'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2 mb-1">
-                        <span className="text-xs font-bold text-primary-900">Mode B: HR Application Screening</span>
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">Recommended</span>
-                      </div>
-                      <p className="text-[11px] text-primary-600 leading-relaxed">
-                        Candidate submits application &rarr; enters HR Screening Queue &rarr; HR reviews / shortlists &rarr; Official WhatsApp Invitation (5-day window) unlocks Interview Slot Booking.
-                      </p>
-                    </button>
-
-                    <button
-                      type="button"
                       onClick={() => set('interview_workflow_mode', 'direct_interview')}
                       className={`text-left p-3.5 rounded-xl border-2 transition-all ${
                         formData.interview_workflow_mode === 'direct_interview'
@@ -1416,6 +1590,24 @@ export default function HRJobPostingEditor() {
                       </div>
                       <p className="text-[11px] text-primary-600 leading-relaxed">
                         Candidate submits application &amp; completes applicable fee &rarr; Interview Slot Booking unlocks immediately without prior HR screening.
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => set('interview_workflow_mode', 'hr_screening')}
+                      className={`text-left p-3.5 rounded-xl border-2 transition-all ${
+                        (formData.interview_workflow_mode || 'hr_screening') === 'hr_screening'
+                          ? 'border-emerald-600 bg-emerald-50/70 shadow-xs'
+                          : 'border-primary-100 hover:border-primary-300 bg-white'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className="text-xs font-bold text-primary-900">Mode B: HR Application Screening</span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">Recommended</span>
+                      </div>
+                      <p className="text-[11px] text-primary-600 leading-relaxed">
+                        Candidate submits application &rarr; enters HR Screening Queue &rarr; HR reviews / shortlists &rarr; Official WhatsApp Invitation (5-day window) unlocks Interview Slot Booking.
                       </p>
                     </button>
                   </div>
@@ -1457,22 +1649,137 @@ export default function HRJobPostingEditor() {
                               className="mt-0.5"
                             />
                             <span>
-                              <span className="font-bold text-primary-900 block">New + Eligible Unprocessed</span>
-                              <span className="text-[11px] text-primary-500">Also updates unbooked applications with no invitation issued yet.</span>
+                              <span className="font-bold text-primary-900 block">New + Eligible Unprocessed (Hybrid Bulk Migration)</span>
+                              <span className="text-[11px] text-primary-500">Migrates eligible unbooked applications safely with atomic audit logging.</span>
                             </span>
                           </label>
                         </div>
+
+                        {modeSwitchScope === 'new_and_eligible_unprocessed' && (
+                          <div className="mt-2 p-3 rounded-lg bg-white border border-amber-300 space-y-2">
+                            <p className="text-[11px] font-bold text-primary-900 uppercase tracking-wider">
+                              Live Hybrid Migration Impact Preview
+                            </p>
+                            {loadingMigrationPreview ? (
+                              <p className="text-xs text-primary-600 flex items-center gap-1.5">
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" /> Calculating eligible candidate impact...
+                              </p>
+                            ) : migrationPreview ? (
+                              <div className="space-y-2 text-xs">
+                                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                                  <div className="p-2 rounded bg-emerald-50 border border-emerald-200">
+                                    <span className="text-[10px] text-emerald-700 font-semibold block">Eligible Unbooked</span>
+                                    <strong className="text-sm text-emerald-950">{migrationPreview.eligible_unbooked}</strong>
+                                  </div>
+                                  <div className="p-2 rounded bg-slate-50 border border-slate-200">
+                                    <span className="text-[10px] text-slate-600 font-semibold block">Already Booked (Excluded)</span>
+                                    <strong className="text-sm text-slate-900">{migrationPreview.already_booked_excluded}</strong>
+                                  </div>
+                                  <div className="p-2 rounded bg-amber-50 border border-amber-200">
+                                    <span className="text-[10px] text-amber-800 font-semibold block">Pending Payment (Excluded)</span>
+                                    <strong className="text-sm text-amber-950">{migrationPreview.pending_transactions}</strong>
+                                  </div>
+                                  <div className="p-2 rounded bg-purple-50 border border-purple-200">
+                                    <span className="text-[10px] text-purple-800 font-semibold block">Invited &amp; Unbooked</span>
+                                    <strong className="text-sm text-purple-950">{migrationPreview.invited_unbooked}</strong>
+                                  </div>
+                                  <div className="p-2 rounded bg-rose-50 border border-rose-200">
+                                    <span className="text-[10px] text-rose-800 font-semibold block">Rejected / On-Hold (Excluded)</span>
+                                    <strong className="text-sm text-rose-950">{migrationPreview.rejected_excluded + migrationPreview.on_hold_excluded}</strong>
+                                  </div>
+                                  <div className="p-2 rounded bg-blue-50 border border-blue-200">
+                                    <span className="text-[10px] text-blue-800 font-semibold block">Paid/Waived vs Free</span>
+                                    <strong className="text-sm text-blue-950">{migrationPreview.payment_summary.paid_or_waived} / {migrationPreview.payment_summary.free_applicants}</strong>
+                                  </div>
+                                </div>
+                                {migrationPreview.invited_unbooked > 0 && (
+                                  <label className="flex items-start gap-2 p-2 rounded bg-purple-50/70 border border-purple-200 cursor-pointer text-[11px] text-purple-950">
+                                    <input
+                                      type="checkbox"
+                                      checked={includeInvitedUnbooked}
+                                      onChange={e => setIncludeInvitedUnbooked(e.target.checked)}
+                                      className="mt-0.5 rounded border-purple-400 text-purple-700"
+                                    />
+                                    <span>
+                                      <strong>Include {migrationPreview.invited_unbooked} Invited but Unbooked candidates:</strong> Explicitly migrate candidates who received an invitation link but have not yet booked a slot (existing active WhatsApp invitations will be revoked when moving to Direct Mode).
+                                    </span>
+                                  </label>
+                                )}
+                              </div>
+                            ) : (
+                              <p className="text-[11px] text-primary-500">Preview unavailable until job mode switch is queued.</p>
+                            )}
+                          </div>
+                        )}
                       </div>
 
-                      <div>
-                        <label className="block text-[11px] font-bold text-amber-900 mb-1">Mandatory Reason for Audit Log *</label>
-                        <textarea
-                          rows={2}
-                          value={modeSwitchReason}
-                          onChange={e => setModeSwitchReason(e.target.value)}
-                          placeholder="Explain why interview workflow mode is being switched mid-campaign..."
-                          className="w-full text-xs border border-amber-300 rounded-lg px-3 py-2 bg-white focus:outline-none focus:border-amber-500"
-                        />
+                      <div className="space-y-2.5">
+                        <div>
+                          <label htmlFor="mode-switch-reason-select" className="block text-[11px] font-bold text-amber-900 mb-1">
+                            Mandatory Reason for Audit Log *
+                          </label>
+                          <select
+                            id="mode-switch-reason-select"
+                            value={modeSwitchReasonCode}
+                            onChange={e => {
+                              const nextCode = e.target.value as RecruitmentModeSwitchReasonCode | '';
+                              setModeSwitchReasonCode(nextCode);
+                              setError(null);
+                              if (nextCode === 'other') {
+                                setShowOptionalRemarks(true);
+                              } else if (!nextCode) {
+                                setModeSwitchRemarks('');
+                                setShowOptionalRemarks(false);
+                              }
+                            }}
+                            className="w-full text-xs border border-amber-300 rounded-lg px-3 py-2 bg-white text-primary-900 font-medium focus:outline-none focus:border-amber-500"
+                          >
+                            <option value="">Select Reason</option>
+                            {RECRUITMENT_MODE_SWITCH_REASONS.map(opt => (
+                              <option key={opt.code} value={opt.code}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {modeSwitchReasonCode && modeSwitchReasonCode !== 'other' && !showOptionalRemarks && (
+                          <button
+                            type="button"
+                            onClick={() => setShowOptionalRemarks(true)}
+                            className="text-[11px] font-semibold text-amber-800 hover:text-amber-950 underline"
+                          >
+                            + Add optional remarks
+                          </button>
+                        )}
+
+                        {(modeSwitchReasonCode === 'other' || (modeSwitchReasonCode && showOptionalRemarks)) && (
+                          <div>
+                            <label htmlFor="mode-switch-remarks-input" className="block text-[11px] font-bold text-amber-900 mb-1">
+                              {modeSwitchReasonCode === 'other' ? 'Additional Remarks *' : 'Additional Remarks (Optional)'}
+                            </label>
+                            <textarea
+                              id="mode-switch-remarks-input"
+                              rows={2}
+                              value={modeSwitchRemarks}
+                              onChange={e => {
+                                setModeSwitchRemarks(e.target.value);
+                                if (error) setError(null);
+                              }}
+                              placeholder={
+                                modeSwitchReasonCode === 'other'
+                                  ? 'Please provide detailed remarks (mandatory when Other is selected)...'
+                                  : 'Optional additional remarks for internal audit trail...'
+                              }
+                              className="w-full text-xs border border-amber-300 rounded-lg px-3 py-2 bg-white focus:outline-none focus:border-amber-500"
+                            />
+                            {modeSwitchReasonCode === 'other' && !modeSwitchRemarks.trim() && (
+                              <p className="text-[11px] text-amber-800 mt-1">
+                                Remarks are mandatory when &ldquo;Other&rdquo; is selected.
+                              </p>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
                   )}
@@ -1482,19 +1789,33 @@ export default function HRJobPostingEditor() {
                       <p className="text-[11px] font-bold text-primary-600 uppercase tracking-wider mb-1.5">
                         Recent Mode Switch Audit History
                       </p>
-                      <div className="space-y-1 max-h-32 overflow-y-auto">
-                        {modeAuditLogs.map(log => (
-                          <div key={log.id} className="text-[11px] bg-primary-50/60 border border-primary-100 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2">
-                            <div className="min-w-0">
-                              <span className="font-mono font-bold text-primary-800">{log.old_mode} &rarr; {log.new_mode}</span>
-                              <span className="text-primary-500 ml-1.5">({log.apply_scope}, {log.affected_count} updated)</span>
-                              {log.reason && <span className="text-primary-700 block truncate">{log.reason}</span>}
+                      <div className="space-y-1 max-h-36 overflow-y-auto">
+                        {modeAuditLogs.map(log => {
+                          const displayLabel = log.reason_label || log.reason || 'Mode Switch';
+                          const showRemarks = Boolean(log.remarks && log.remarks !== displayLabel);
+                          return (
+                            <div key={log.id} className="text-[11px] bg-primary-50/60 border border-primary-100 rounded-lg px-2.5 py-1.5 flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="flex items-center flex-wrap gap-1.5">
+                                  <span className="font-mono font-bold text-primary-800">{log.old_mode} &rarr; {log.new_mode}</span>
+                                  <span className="text-primary-500">({log.apply_scope}, {log.affected_count} updated)</span>
+                                  {log.reason_code && (
+                                    <span className="text-[10px] font-mono bg-primary-100 text-primary-700 px-1.5 py-0.5 rounded">
+                                      {log.reason_code}
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="text-primary-800 font-medium block truncate">{displayLabel}</span>
+                                {showRemarks && (
+                                  <span className="text-primary-600 block truncate">Remarks: {log.remarks}</span>
+                                )}
+                              </div>
+                              <span className="text-[10px] text-primary-400 shrink-0">
+                                {new Date(log.changed_at).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' })}
+                              </span>
                             </div>
-                            <span className="text-[10px] text-primary-400 shrink-0">
-                              {new Date(log.changed_at).toLocaleDateString('en-IN')}
-                            </span>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   )}

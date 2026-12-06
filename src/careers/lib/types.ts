@@ -16,8 +16,9 @@ export type DriveStatus = 'planned' | 'confirmed' | 'in_progress' | 'completed' 
 export type InterviewMode = 'online' | 'offline' | 'hybrid';
 
 export type ApplicationStatus =
-  | 'draft' | 'submitted' | 'payment_pending' | 'payment_successful'
+  | 'draft' | 'submitted' | 'payment_pending' | 'payment_successful' | 'payment_failed'
   | 'interview_slot_pending' | 'interview_scheduled' | 'interview_completed'
+  | 'no_show' | 'expired'
   | 'under_review' | 'selected' | 'wait_list' | 'rejected'
   | 'documents_pending' | 'documents_uploaded' | 'documents_verified'
   | 'onboarding_pending' | 'training_pending' | 'training_completed'
@@ -43,6 +44,7 @@ export type ScreeningStatus =
   | 'not_required'
   | 'pending_review'
   | 'shortlisted'
+  | 'on_hold'
   | 'more_info_requested'
   | 'info_submitted'
   | 'rejected';
@@ -347,6 +349,12 @@ export interface RmsJobPosting {
   interview_status?: PositionInterviewStatus | null;
   interview_status_reason?: string | null;
   interview_workflow_mode?: InterviewWorkflowMode | null;
+  application_type?: 'free' | 'paid' | null;
+  fee_exemption_enabled?: boolean | null;
+  fee_exemption_categories?: string[] | null;
+  interview_booking_start_date?: string | null;
+  interview_booking_end_date?: string | null;
+  invitation_validity_days?: number | null;
   mode_updated_at?: string | null;
   mode_updated_by?: string | null;
   created_by: string | null;
@@ -496,7 +504,7 @@ export interface RmsApplication {
   is_trashed?: boolean;
   trashed_at?: string | null;
   trashed_by?: string | null;
-  final_selection_status?: 'pending' | 'selected' | 'wait_list' | 'waitlisted' | 'rejected' | 'on_hold' | null;
+  final_selection_status?: 'pending' | 'selected' | 'wait_list' | 'waitlisted' | 'rejected' | 'on_hold' | 'further_evaluation' | null;
   final_selection_by?: string | null;
   final_selection_at?: string | null;
   final_selection_remarks?: string | null;
@@ -514,7 +522,23 @@ export interface RmsApplication {
   interview_invited_by?: string | null;
   interview_invitation_delivered_at?: string | null;
   interview_invitation_expires_at?: string | null;
+  application_type_snapshot?: 'free' | 'paid' | null;
+  fee_exempted?: boolean | null;
+  fee_exemption_reason?: string | null;
+  fee_exempted_by?: string | null;
+  fee_exempted_at?: string | null;
 }
+
+export type RecruitmentModeSwitchReasonCode =
+  | 'management_decision'
+  | 'recruitment_strategy_change'
+  | 'high_application_volume'
+  | 'low_application_volume'
+  | 'hr_screening_requirement'
+  | 'interview_capacity_constraints'
+  | 'urgent_recruitment_requirement'
+  | 'job_role_eligibility_change'
+  | 'other';
 
 export interface RmsJobRecruitmentModeAudit {
   id: string;
@@ -525,11 +549,19 @@ export interface RmsJobRecruitmentModeAudit {
   new_mode: InterviewWorkflowMode;
   apply_scope: 'new_only' | 'new_and_eligible_unprocessed';
   reason?: string | null;
+  reason_code?: RecruitmentModeSwitchReasonCode | string | null;
+  reason_label?: string | null;
+  remarks?: string | null;
   affected_count: number;
+  batch_id?: string | null;
+  scope_type?: 'job_bulk' | 'individual_candidate' | null;
+  application_id?: string | null;
+  migration_metadata?: Record<string, unknown> | null;
 }
 
 export type ScreeningLogAction =
   | 'shortlist'
+  | 'on_hold'
   | 'reject'
   | 'request_more_info'
   | 'info_submitted'
@@ -537,6 +569,15 @@ export type ScreeningLogAction =
   | 'invite_delivered'
   | 'invite_failed'
   | 'mode_switch'
+  | 'individual_mode_override'
+  | 'bulk_migration'
+  | 'fee_waived'
+  | 'reschedule_approved'
+  | 'reschedule_rejected'
+  | 'reschedule_admin_reassigned'
+  | 'reattempt_approved'
+  | 'reattempt_rejected'
+  | 'emergency_exception'
   | 'internal_remark';
 
 export interface RmsApplicationScreeningLog {
@@ -766,6 +807,8 @@ export interface RmsInterviewBooking {
   interviewer_id?: string | null;
   google_meet_link?: string | null;
   reschedule_count: number;
+  reattempt_reschedule_count?: number | null;
+  no_show_count?: number | null;
   is_reattempt?: boolean | null;
   no_show_recorded_at?: string | null;
   no_show_reattempt_approved: boolean;
@@ -834,6 +877,9 @@ export interface RmsPayment {
   status: PaymentStatus;
   waived_by: string | null;
   waived_reason: string | null;
+  waived_at?: string | null;
+  refunded_at?: string | null;
+  refund_reference?: string | null;
   created_at: string;
   completed_at: string | null;
 }

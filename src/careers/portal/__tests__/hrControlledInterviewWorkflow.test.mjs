@@ -8,6 +8,7 @@ import {
   isInterviewBookingUnlockedForApplication,
   validateCandidateStageAccess,
 } from '../../lib/recruitmentLifecycle.ts';
+import { buildCandidateConfirmationJourney } from '../../lib/confirmationJourney.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -289,5 +290,249 @@ describe('MAHA-AGRI RMS — HR-Controlled Per-Job Interview Workflow Suite', () 
     );
     assert.match(apiTs, /interview_workflow_mode.*SCHEMA_MISMATCH/s);
     assert.match(apiTs, /markCandidateNotificationRead[\s\S]*\.eq\('user_id', activeSession\.user\.id\)/);
+  });
+
+  test('Mode Switch Reason Dropdown, Conditional Remarks, Audit Immutability & Candidate Privacy Contracts', () => {
+    const constantsTs = fs.readFileSync(
+      path.join(WORKSPACE_ROOT, 'src/careers/lib/constants.ts'),
+      'utf8'
+    );
+    const expectedOptions = [
+      ['management_decision', 'Management Decision'],
+      ['recruitment_strategy_change', 'Recruitment Strategy Change'],
+      ['high_application_volume', 'High Application Volume'],
+      ['low_application_volume', 'Low Application Volume'],
+      ['hr_screening_requirement', 'HR Screening Requirement'],
+      ['interview_capacity_constraints', 'Interview Capacity Constraints'],
+      ['urgent_recruitment_requirement', 'Urgent Recruitment Requirement'],
+      ['job_role_eligibility_change', 'Job Role / Eligibility Change'],
+      ['other', 'Other'],
+    ];
+    for (const [code, label] of expectedOptions) {
+      assert.ok(constantsTs.includes(`code: '${code}'`), `Missing reason code ${code}`);
+      assert.ok(constantsTs.includes(`label: '${label}'`), `Missing reason label ${label}`);
+    }
+
+    const editorTsx = fs.readFileSync(
+      path.join(WORKSPACE_ROOT, 'src/careers/admin/HRJobPostingEditor.tsx'),
+      'utf8'
+    );
+    assert.ok(editorTsx.includes('<option value="">Select Reason</option>'), 'Dropdown placeholder must be Select Reason');
+    assert.ok(editorTsx.includes('mode-switch-reason-select'), 'Dropdown element must replace free-text input');
+    assert.ok(editorTsx.includes("modeSwitchReasonCode === 'other'"), 'Other selection must conditionally render mandatory remarks');
+    assert.ok(!editorTsx.includes('Explain why interview workflow mode is being switched mid-campaign'), 'Legacy free-text textarea must be removed');
+
+    const apiTs = fs.readFileSync(
+      path.join(WORKSPACE_ROOT, 'src/careers/lib/api.ts'),
+      'utf8'
+    );
+    assert.ok(apiTs.includes('sanitized.mode_updated_by = null;'), 'sanitizePublicJob must strip mode_updated_by');
+    assert.ok(apiTs.includes('sanitized.created_by = null;'), 'sanitizePublicJob must strip created_by');
+    assert.ok(apiTs.includes('withTransientFetchRetry'), 'api.ts must retry transient fetch failures');
+    assert.ok(!apiTs.includes("from('rms_applications' as never)\n      .select('created_at')\n      .eq('job_posting_id', jobId)\n      .or('is_trashed"), 'getJobHealth must not query non-existent rms_applications.is_trashed');
+
+    const migSql = fs.readFileSync(
+      path.join(WORKSPACE_ROOT, 'supabase/migrations/20261204020000_rms_mode_audit_structured_reasons.sql'),
+      'utf8'
+    );
+    assert.ok(migSql.includes('BEFORE UPDATE OR DELETE ON public.rms_job_recruitment_mode_audit'), 'Audit table must be immutable');
+    assert.ok(migSql.includes('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.rms_job_recruitment_mode_audit FROM authenticated'), 'Authenticated role cannot write directly to audit log');
+    assert.ok(migSql.includes('(public.is_admin() OR public.is_hr_or_admin())'), 'Only HR/Admin roles can read mode audit log');
+    assert.ok(!migSql.includes('public.is_staff()'), 'Generic non-HR staff must not read mode audit log');
+  });
+
+  test('Admin UI Mode A/B Ordering & Candidate Portal Stage 1-5 Confirmation Contracts', () => {
+    const editorTsx = fs.readFileSync(
+      path.join(WORKSPACE_ROOT, 'src/careers/admin/HRJobPostingEditor.tsx'),
+      'utf8'
+    );
+    const modeAIdx = editorTsx.indexOf('Mode A: Direct Interview Booking');
+    const modeBIdx = editorTsx.indexOf('Mode B: HR Application Screening');
+    assert.ok(modeAIdx !== -1 && modeBIdx !== -1 && modeAIdx < modeBIdx, 'Mode A must render before Mode B in Admin UI');
+
+    const portalApiTs = fs.readFileSync(
+      path.join(WORKSPACE_ROOT, 'src/careers/portal/api.ts'),
+      'utf8'
+    );
+    assert.ok(portalApiTs.includes('candidateSupabase'), 'portal/api.ts must use candidateSupabase for candidate RPCs');
+    assert.ok(portalApiTs.includes("resolved.data.status !== 'draft'"), 'submitCandidateApplication must never treat unsubmitted drafts as already submitted');
+    assert.ok(!portalApiTs.includes("eq('status', 'draft')\n      .or('is_trashed"), 'loadCandidateDraft must not query non-existent rms_applications.is_trashed');
+
+    const step4Tsx = fs.readFileSync(
+      path.join(WORKSPACE_ROOT, 'src/careers/portal/steps/Step4Confirmation.tsx'),
+      'utf8'
+    );
+    const journeySectionTsx = fs.readFileSync(
+      path.join(WORKSPACE_ROOT, 'src/careers/components/ConfirmationJourneySection.tsx'),
+      'utf8'
+    );
+    assert.ok(step4Tsx.includes('buildCandidateConfirmationJourney'), 'Step4Confirmation must use buildCandidateConfirmationJourney');
+    assert.ok(journeySectionTsx.includes('Your Selection Journey'), 'ConfirmationJourneySection must render Your Selection Journey');
+    assert.ok(journeySectionTsx.includes('Book Your Interview Slot'), 'ConfirmationJourneySection must expose Book Your Interview Slot CTA');
+  });
+
+  test('Candidate Confirmation Stepper: All 11 Mode A & Mode B Dynamic States', () => {
+    const modeBJob = { interview_workflow_mode: 'hr_screening', application_fee_amount: 0, title: 'Field Officer' };
+    const modeAFreeJob = { interview_workflow_mode: 'direct_interview', application_fee_amount: 0, title: 'Field Officer' };
+    const modeAPaidJob = { interview_workflow_mode: 'direct_interview', application_fee_amount: 500, title: 'Field Officer' };
+
+    // 1 & 2. Mode B newly submitted / awaiting evaluation (7-Stage Flow + Portal Primary Guidance)
+    const b1 = buildCandidateConfirmationJourney({
+      application: { status: 'submitted', effective_workflow_mode: 'hr_screening', screening_status: 'pending_review', interview_invitation_status: 'not_sent' },
+      job: modeBJob,
+      isPaymentVerified: true,
+    });
+    assert.deepEqual(
+      b1.steps.map(s => s.title),
+      [
+        'Application Submitted',
+        'Application Fee Payment',
+        'Application Screening',
+        'Interview Slot Booking Invitation',
+        'Interview Slot Booked',
+        'Interview',
+        'Final Evaluation & Selection',
+      ]
+    );
+    assert.equal(b1.steps.length, 7);
+    assert.equal(b1.steps[0].state, 'completed');
+    assert.equal(b1.steps[1].badgeText, 'No Application Fee');
+    assert.equal(b1.steps[2].state, 'current');
+    assert.equal(b1.steps[3].state, 'upcoming');
+    assert.equal(b1.steps[6].state, 'upcoming');
+    assert.equal(b1.canBookInterview, false);
+    assert.equal(b1.guidanceTitle, 'What Should You Do Now?');
+    assert.match(b1.guidanceMessage, /Your application has been successfully submitted\. No immediate action is required at this stage\./);
+    assert.equal(b1.showPortalUpdateNotice, true);
+    assert.equal(b1.portalUpdateSubheading, 'Stay Updated on the Recruitment Portal');
+    assert.match(b1.portalUpdatePrimaryCopy || '', /Official ABHINAV BHARAT FOUNDATION Recruitment Portal regularly and sign in using the mobile number/);
+    assert.equal(
+      b1.portalUpdateResponsibilityCopy,
+      'Important: Candidates are responsible for regularly checking the Recruitment Portal for updates related to their applications.'
+    );
+    assert.match(b1.portalUpdateSecondaryCopy || '', /even if you do not receive a WhatsApp message/);
+
+    // 3. Mode B information requested
+    const b3 = buildCandidateConfirmationJourney({
+      application: { status: 'under_review', effective_workflow_mode: 'hr_screening', screening_status: 'more_info_requested', more_info_request_note: 'Upload degree marksheet.', interview_invitation_status: 'not_sent' },
+      job: modeBJob,
+      isPaymentVerified: true,
+    });
+    assert.equal(b3.steps[2].state, 'action_required');
+    assert.equal(b3.steps[2].description, 'Upload degree marksheet.');
+    assert.equal(b3.canBookInterview, false);
+
+    // 4. Mode B shortlisted, invitation not issued yet
+    const b4 = buildCandidateConfirmationJourney({
+      application: { status: 'under_review', effective_workflow_mode: 'hr_screening', screening_status: 'shortlisted', interview_invitation_status: 'not_sent' },
+      job: modeBJob,
+      isPaymentVerified: true,
+    });
+    assert.equal(b4.steps[2].state, 'completed');
+    assert.equal(b4.steps[3].state, 'current');
+    assert.equal(b4.canBookInterview, false);
+
+    // 5. Mode B valid 5-day invitation issued
+    const now = Date.parse('2026-12-05T09:00:00Z');
+    const validExpiry = '2026-12-10T09:00:00Z';
+    const b5 = buildCandidateConfirmationJourney({
+      application: { status: 'interview_slot_pending', effective_workflow_mode: 'hr_screening', screening_status: 'shortlisted', interview_invitation_status: 'sent', interview_invitation_expires_at: validExpiry },
+      job: modeBJob,
+      isPaymentVerified: true,
+      nowMs: now,
+    });
+    assert.equal(b5.steps[3].state, 'completed');
+    assert.equal(b5.steps[4].state, 'current');
+    assert.equal(b5.canBookInterview, true);
+    assert.equal(b5.primaryActionKind, 'book_slot');
+
+    // 6. Mode B expired invitation
+    const b6 = buildCandidateConfirmationJourney({
+      application: { status: 'interview_slot_pending', effective_workflow_mode: 'hr_screening', screening_status: 'shortlisted', interview_invitation_status: 'sent', interview_invitation_expires_at: '2026-12-04T09:00:00Z' },
+      job: modeBJob,
+      isPaymentVerified: true,
+      nowMs: now,
+    });
+    assert.equal(b6.steps[3].state, 'expired');
+    assert.equal(b6.canBookInterview, false);
+    assert.equal(b6.primaryActionKind, 'dashboard');
+
+    // 7. Mode B interview booked (Stage 5 completed, Stage 6 Interview Scheduled/current, Stage 7 Final Evaluation & Selection MUST NOT be completed yet)
+    const sampleBooking = {
+      id: 'bk-1',
+      application_id: 'app-1',
+      slot_id: 'slot-1',
+      candidate_id: 'cand-1',
+      status: 'confirmed',
+      booked_at: '2026-12-05T10:00:00Z',
+      slot: { id: 'slot-1', slot_date: '2026-12-08', slot_time: '11:00:00', mode: 'online', capacity: 5, booked_count: 1, status: 'open', job_posting_id: 'j1', created_at: '' },
+    };
+    const b7 = buildCandidateConfirmationJourney({
+      application: { status: 'interview_scheduled', effective_workflow_mode: 'hr_screening', screening_status: 'shortlisted', interview_invitation_status: 'accepted_booked' },
+      job: modeBJob,
+      isPaymentVerified: true,
+      interviewBooking: sampleBooking,
+    });
+    assert.equal(b7.isBooked, true);
+    assert.equal(b7.canBookInterview, false);
+    assert.equal(b7.steps[4].state, 'completed');
+    assert.equal(b7.steps[5].state, 'current');
+    assert.equal(b7.steps[5].badgeText, 'Scheduled');
+    assert.equal(b7.steps[6].state, 'upcoming');
+    assert.match(b7.steps[5].description, /11:00 AM/);
+
+    // 8 & 10. Mode A free application submitted -> immediately eligible for interview booking (Payment step shows No Application Fee)
+    const aFree = buildCandidateConfirmationJourney({
+      application: { status: 'submitted', effective_workflow_mode: 'direct_interview', screening_status: 'not_required' },
+      job: modeAFreeJob,
+      isPaymentVerified: true,
+    });
+    assert.deepEqual(
+      aFree.steps.map(s => s.title),
+      ['Application Submitted', 'Application Fee Payment', 'Interview Slot Booked', 'Interview']
+    );
+    assert.equal(aFree.steps[1].badgeText, 'No Application Fee');
+    assert.equal(aFree.canBookInterview, true);
+    assert.equal(aFree.primaryActionKind, 'book_slot');
+
+    // 9. Mode A payment pending -> shows Payment Pending in Application Fee Payment, blocks booking
+    const aPayPending = buildCandidateConfirmationJourney({
+      application: { status: 'payment_pending', effective_workflow_mode: 'direct_interview', screening_status: 'not_required' },
+      job: modeAPaidJob,
+      isPaymentVerified: false,
+    });
+    assert.deepEqual(
+      aPayPending.steps.map(s => s.title),
+      ['Application Submitted', 'Application Fee Payment', 'Interview Slot Booked', 'Interview']
+    );
+    assert.equal(aPayPending.steps[1].state, 'action_required');
+    assert.equal(aPayPending.steps[1].badgeText, 'Payment Pending');
+    assert.equal(aPayPending.canBookInterview, false);
+    assert.equal(aPayPending.primaryActionKind, 'pay_fee');
+
+    // 10b. Mode A paid & verified -> ready to book
+    const aPaidOk = buildCandidateConfirmationJourney({
+      application: { status: 'payment_successful', effective_workflow_mode: 'direct_interview', screening_status: 'not_required' },
+      job: modeAPaidJob,
+      isPaymentVerified: true,
+      latestFeePayment: { status: 'success', gateway_payment_id: 'pay_tx_900', completed_at: '2026-12-05T10:15:00Z' },
+    });
+    assert.equal(aPaidOk.steps[1].state, 'completed');
+    assert.equal(aPaidOk.steps[1].badgeText, 'Payment Successful');
+    assert.match(aPaidOk.steps[1].description, /pay_tx_900/);
+    assert.equal(aPaidOk.steps[2].state, 'current');
+    assert.equal(aPaidOk.canBookInterview, true);
+
+    // 11. Mode A interview booked -> confirmed date/time replaces booking CTA
+    const aBooked = buildCandidateConfirmationJourney({
+      application: { status: 'interview_scheduled', effective_workflow_mode: 'direct_interview', screening_status: 'not_required' },
+      job: modeAFreeJob,
+      isPaymentVerified: true,
+      interviewBooking: sampleBooking,
+    });
+    assert.equal(aBooked.isBooked, true);
+    assert.equal(aBooked.canBookInterview, false);
+    assert.equal(aBooked.steps.every(s => s.state === 'completed'), true);
+    assert.equal(aBooked.primaryActionKind, 'dashboard');
   });
 });

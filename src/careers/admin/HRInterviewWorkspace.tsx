@@ -1186,7 +1186,7 @@ export default function HRInterviewWorkspace() {
                   />
                 </div>
                 <p className="text-[11px] text-primary-500">
-                  Candidate will be provided an official 3-day window to submit a valid medical/emergency reason for reattempt.
+                  Candidate will be provided an official 15-calendar-day window to submit a valid medical/emergency reason for reattempt.
                 </p>
               </div>
 

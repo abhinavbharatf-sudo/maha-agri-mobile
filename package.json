@@ -9,7 +9,7 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.app.json",
-    "test:unit": "node --test src/careers/portal/__tests__/*.test.mjs",
+    "test:unit": "node scripts/run-careers-unit-tests.mjs",
     "test:e2e": "playwright test",
     "export:evidence": "node scripts/export_evidence.mjs",
     "verify:all": "node scripts/verify_all.mjs",

@@ -1,12 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  CheckCircle2,
   Calendar,
-  CreditCard,
-  ArrowRight,
-  LayoutDashboard,
-  FileText,
   AlertCircle,
   Clock,
   Loader2,
@@ -23,12 +18,7 @@ import {
   Sparkles,
   CalendarDays,
   Grid,
-  Download,
-  ExternalLink,
-  Video,
-  MessageSquare,
-  ShieldCheck,
-  Info
+  CheckCircle2,
 } from 'lucide-react';
 import type { RmsJobPosting, RmsInterviewSlot, RmsInterviewBooking, RmsApplication } from '../../lib/types';
 import { useCandidateAuth } from '../../lib/CandidateAuthContext';
@@ -48,6 +38,9 @@ import {
   toISTCalendarDateString,
 } from '../../lib/interviewBookingEligibility';
 import { isInterviewBookingUnlockedForApplication } from '../../lib/recruitmentLifecycle';
+import { buildCandidateConfirmationJourney } from '../../lib/confirmationJourney';
+import ConfirmationJourneySection from '../../components/ConfirmationJourneySection';
+import ConfirmedInterviewCard from '../../components/ConfirmedInterviewCard';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:4000';
 
@@ -148,25 +141,44 @@ export default function Step4Confirmation({
   const [paymentProcessing, setPaymentProcessing] = useState<boolean>(false);
   const [paymentError, setPaymentError] = useState<string | null>(null);
   const [resolvedAppRecord, setResolvedAppRecord] = useState<Partial<RmsApplication> | null>(null);
+  const [latestFeePayment, setLatestFeePayment] = useState<any>(null);
 
-  const bookingGate = useMemo(
-    () =>
-      isInterviewBookingUnlockedForApplication(
-        resolvedAppRecord || {
-          status: currentStatus as any,
-          effective_workflow_mode: job?.interview_workflow_mode || 'hr_screening',
-          screening_status: job?.interview_workflow_mode === 'direct_interview' ? 'not_required' : 'pending_review',
-          interview_invitation_status: 'not_sent',
-        },
-        job,
-        'hr_screening'
-      ),
-    [resolvedAppRecord, currentStatus, job]
-  );
-
-  // Interview Booking States
+  // Interview Booking States (declared before memoized journey calculation)
   const [interviewBooking, setInterviewBooking] = useState<(RmsInterviewBooking & { slot?: RmsInterviewSlot }) | null>(null);
   const [, setBookingLoading] = useState<boolean>(true);
+
+  const authoritativeAppPayload = useMemo<Partial<RmsApplication>>(
+    () =>
+      resolvedAppRecord || {
+        status: currentStatus as RmsApplication['status'],
+        effective_workflow_mode: job?.interview_workflow_mode || 'hr_screening',
+        screening_status:
+          job?.interview_workflow_mode === 'direct_interview' ? 'not_required' : 'pending_review',
+        interview_invitation_status: 'not_sent',
+      },
+    [resolvedAppRecord, currentStatus, job?.interview_workflow_mode]
+  );
+
+  const bookingGate = useMemo(
+    () => isInterviewBookingUnlockedForApplication(authoritativeAppPayload, job, 'hr_screening'),
+    [authoritativeAppPayload, job]
+  );
+
+  const confirmationJourney = useMemo(
+    () =>
+      buildCandidateConfirmationJourney({
+        application: authoritativeAppPayload,
+        job: {
+          ...job,
+          application_fee_amount: applicationFeeAmount,
+        },
+        isPaymentVerified,
+        latestFeePayment,
+        interviewBooking,
+      }),
+    [authoritativeAppPayload, job, applicationFeeAmount, isPaymentVerified, latestFeePayment, interviewBooking]
+  );
+
   const [showSlotPicker, setShowSlotPicker] = useState<boolean>(false);
   const [availableSlots, setAvailableSlots] = useState<RmsInterviewSlot[]>([]);
   const [slotsLoading, setSlotsLoading] = useState<boolean>(false);
@@ -201,11 +213,11 @@ export default function Step4Confirmation({
     if (job?.id && cleanMobile) {
       try {
         const resolved = await resolveCandidateApplication(job.id, cleanMobile);
-        if (resolved.data) {
+        if (resolved.data && resolved.data.status !== 'draft') {
           setResolvedAppRecord(resolved.data);
           if (!isValidUuid(currentAppId) && isValidUuid(resolved.data.id)) {
-          currentAppId = resolved.data.id;
-          setActiveAppId(resolved.data.id);
+            currentAppId = resolved.data.id;
+            setActiveAppId(resolved.data.id);
           }
           if (resolved.data.application_number) {
             setActiveAppNumber(resolved.data.application_number);
@@ -246,7 +258,13 @@ export default function Step4Confirmation({
       try {
         const payRes = await getMyPayments(profile.id);
         const payments = payRes.data || [];
-        const appPayment = payments.find(p => p.application_id === currentAppId || (p.application as any)?.id === currentAppId);
+        const appPayments = payments.filter(
+          p => (p.application_id === currentAppId || (p.application as any)?.id === currentAppId) && (!p.payment_type || p.payment_type === 'application_fee')
+        );
+        const appPayment = appPayments.find(p => p.status === 'success' || p.status === 'waived') || appPayments[0];
+        if (appPayment) {
+          setLatestFeePayment(appPayment);
+        }
         if (appPayment && (appPayment.status === 'success' || appPayment.status === 'waived')) {
           setIsPaymentVerified(true);
           setCurrentStatus('payment_successful');
@@ -263,8 +281,9 @@ export default function Step4Confirmation({
   }, [refreshApplicationState]);
 
   // ── Formatted Submission Date & Time ────────────────────────────────────────
-  const formattedTimestamp = submittedAt
-    ? new Date(submittedAt).toLocaleString('en-IN', {
+  const effectiveSubmittedAt = authoritativeSubmittedAt || submittedAt;
+  const formattedTimestamp = effectiveSubmittedAt
+    ? new Date(effectiveSubmittedAt).toLocaleString('en-IN', {
         day: '2-digit',
         month: 'short',
         year: 'numeric',
@@ -753,359 +772,30 @@ export default function Step4Confirmation({
 
   return (
     <div className="space-y-6">
-
-      {/* ── 1. SUCCESS CONFIRMATION ────────────────────────────────────────── */}
-      <div className="text-center pt-2">
-        <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-emerald-50 text-emerald-600 border border-emerald-200 flex items-center justify-center mx-auto mb-3 shadow-2xs">
-          <CheckCircle2 className="w-8 h-8 sm:w-9 sm:h-9 text-emerald-600" />
-        </div>
-        <h1 className="text-xl sm:text-2xl font-bold text-[#102a43] tracking-tight mb-1.5">
-          Application Submitted Successfully
-        </h1>
-        <p className="text-xs sm:text-sm text-[#486581] max-w-md mx-auto">
-          Your application has been successfully submitted.
-        </p>
-      </div>
-
-      {/* ── 2. APPLICATION REFERENCE CARD (Dark Navy) ───────────────────────── */}
-      <div className="bg-[#102a43] text-white rounded-2xl p-5 sm:p-6 shadow-md border border-slate-800 space-y-4">
-        <div>
-          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300 block mb-1">
-            Official Application Number
-          </span>
-          <div className="text-2xl sm:text-3xl font-mono font-extrabold tracking-wider text-white">
-            {activeAppNumber || applicationNumber || 'PENDING'}
-          </div>
-        </div>
-
-        <div className="pt-3 border-t border-slate-700/60 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-          <div>
-            <span className="text-[11px] text-slate-400 block mb-0.5">Job Title</span>
-            <span className="font-bold text-white text-sm">{job.title}</span>
-          </div>
-
-          {projectName && (
-            <div>
-              <span className="text-[11px] text-slate-400 block mb-0.5">Project Name</span>
-              <span className="font-bold text-white text-sm">{projectName}</span>
-            </div>
-          )}
-
-          <div className="sm:col-span-2">
-            <span className="text-[11px] text-slate-400 block mb-0.5">Submission Date &amp; Time</span>
-            <span className="font-semibold text-slate-200 flex items-center gap-1.5">
-              <Calendar className="w-3.5 h-3.5 text-slate-400" />
-              {formattedTimestamp}
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* ── 3. DYNAMIC NEXT STEP (PRIMARY ACTION) ────────────────────────────── */}
-      <div className="space-y-3 pt-1">
-        <h2 className="text-xs font-bold uppercase tracking-wider text-[#102a43] flex items-center gap-1.5">
-          <span>Next Step</span>
-        </h2>
-
-        {/* ── SCENARIO A: PAYMENT REQUIRED (Fee > 0 and Unpaid) ── */}
-        {!isFreeJob && !isPaymentVerified ? (
-          <div className="p-5 bg-white border border-slate-200 rounded-2xl shadow-2xs space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100 flex-wrap gap-2">
-              <div>
-                <span className="text-[11px] font-semibold text-[#627d98] block">Application Processing Fee</span>
-                <span className="text-xl font-extrabold text-[#102a43]">
-                  ₹{applicationFeeAmount.toLocaleString('en-IN')}
-                </span>
-              </div>
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200">
-                <Clock className="w-3.5 h-3.5 text-amber-600" />
-                Payment Pending
-              </span>
-            </div>
-
-            <p className="text-xs text-[#486581] leading-relaxed">
-              Please complete your application processing fee payment via secure online payment to activate your application and proceed to interview slot scheduling.
-            </p>
-
-            {paymentError && (
-              <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
-                <div>
-                  <p className="font-bold">Payment Error</p>
-                  <p className="mt-0.5">{paymentError}</p>
-                </div>
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={handleProceedToPayment}
-              disabled={paymentProcessing}
-              className="w-full inline-flex items-center justify-center gap-2 px-6 py-3 bg-[#16a34a] hover:bg-[#15803d] text-white text-sm font-bold rounded-xl shadow-xs transition-all active:scale-98 cursor-pointer disabled:opacity-60"
-            >
-              {paymentProcessing ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Processing Payment...</span>
-                </>
-              ) : (
-                <>
-                  <CreditCard className="w-4 h-4" />
-                  <span>Proceed to Payment</span>
-                  <ArrowRight className="w-4 h-4" />
-                </>
-              )}
-            </button>
-          </div>
-        ) : interviewBooking ? (
-          /* ── DEDICATED OFFICIAL INTERVIEW BOOKING CONFIRMED SCREEN ── */
-          <div className="space-y-4">
-            <div className="p-6 bg-gradient-to-br from-emerald-500/10 via-emerald-500/5 to-transparent border border-emerald-200 rounded-2xl shadow-sm space-y-5">
-              
-              {/* Badge & Title Header */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-emerald-200/80">
-                <div className="flex items-center gap-3">
-                  <div className="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shadow-sm shrink-0">
-                    <CheckCircle2 className="w-6 h-6" />
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2 mb-0.5">
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-100 text-emerald-800 border border-emerald-300">
-                        <Sparkles className="w-3 h-3 text-emerald-600" />
-                        Interview Slot Confirmed
-                      </span>
-                    </div>
-                    <h3 className="text-base sm:text-lg font-bold text-slate-900">
-                      Interview Booked Successfully!
-                    </h3>
-                    <p className="text-xs text-slate-600">
-                      Your online interview has been successfully scheduled.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="sm:text-right bg-white sm:bg-transparent p-2.5 sm:p-0 rounded-xl border sm:border-0 border-emerald-100">
-                  <span className="text-[10px] uppercase font-bold text-slate-500 block tracking-wider">
-                    Booking Reference
-                  </span>
-                  <span className="font-mono font-black text-emerald-700 text-sm sm:text-base">
-                    {interviewBooking.id ? `INT-${interviewBooking.id.slice(0, 8).toUpperCase()}` : 'CONFIRMED'}
-                  </span>
-                </div>
-              </div>
-
-              {/* Reference Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 bg-white p-4 rounded-xl border border-emerald-100 shadow-2xs text-xs">
-                <div>
-                  <span className="text-[10px] uppercase font-bold text-slate-500 block mb-0.5">
-                    Position Name
-                  </span>
-                  <span className="font-bold text-slate-900 text-sm">
-                    {job.title}
-                  </span>
-                </div>
-
-                <div>
-                  <span className="text-[10px] uppercase font-bold text-slate-500 block mb-0.5">
-                    Official Application No.
-                  </span>
-                  <span className="font-mono font-bold text-slate-800 text-sm">
-                    {activeAppNumber || applicationNumber || 'PENDING'}
-                  </span>
-                </div>
-
-                <div>
-                  <span className="text-[10px] uppercase font-bold text-slate-500 block mb-0.5">
-                    Interview Date
-                  </span>
-                  <span className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
-                    <Calendar className="w-4 h-4 text-emerald-600" />
-                    {formatDatePillParts(interviewBooking.slot?.slot_date || interviewBooking.booked_at).fullDateDisplay}
-                  </span>
-                </div>
-
-                <div>
-                  <span className="text-[10px] uppercase font-bold text-slate-500 block mb-0.5">
-                    Interview Time
-                  </span>
-                  <span className="font-black text-emerald-700 text-base flex items-center gap-1.5 font-mono">
-                    <Clock className="w-4 h-4 text-emerald-600" />
-                    {formatSlotTime12h(interviewBooking.slot?.slot_time || '') || interviewBooking.slot?.slot_time || '10:00 AM'}
-                  </span>
-                </div>
-
-                <div className="sm:col-span-2 pt-2 border-t border-slate-100 flex items-center justify-between flex-wrap gap-2">
-                  <div>
-                    <span className="text-[10px] uppercase font-bold text-slate-500 block mb-0.5">
-                      Interview Format &amp; Mode
-                    </span>
-                    <span className="font-semibold text-slate-800 flex items-center gap-1.5">
-                      <Monitor className="w-4 h-4 text-blue-600" />
-                      {interviewBooking.slot?.mode === 'online'
-                        ? 'Online Video Interview'
-                        : (interviewBooking.slot?.venue || 'District Coordination Centre Interview')}
-                    </span>
-                  </div>
-
-                  {interviewBooking.slot?.location_or_link || (interviewBooking as any).meeting_link ? (
-                    <a
-                      href={interviewBooking.slot?.location_or_link || (interviewBooking as any).meeting_link}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer"
-                    >
-                      <Video className="w-3.5 h-3.5" />
-                      <span>Join Video Interview</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                  ) : (
-                    <span className="text-[11px] text-slate-500 italic flex items-center gap-1">
-                      <Info className="w-3.5 h-3.5 text-blue-500" />
-                      Link will be active 15 mins before interview
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              {/* Instant WhatsApp Notification Notice */}
-              <div className="p-3.5 bg-emerald-100/60 border border-emerald-200 rounded-xl flex items-start gap-2.5 text-xs text-emerald-950">
-                <MessageSquare className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
-                <div>
-                  <p className="font-bold text-emerald-900">Instant WhatsApp Confirmation Sent</p>
-                  <p className="text-[11px] text-emerald-800 mt-0.5 leading-relaxed">
-                    Your interview schedule and appointment details have been sent to your registered WhatsApp mobile number.
-                  </p>
-                </div>
-              </div>
-
-              {/* Online Interview Guidelines */}
-              <div className="space-y-2 pt-1 text-xs">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
-                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                  Candidate Interview Guidelines
-                </span>
-                <ul className="space-y-1.5 text-slate-600 pl-1">
-                  <li className="flex items-start gap-2">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 shrink-0 mt-1.5" />
-                    <span>Video interview link will be activated 15 minutes before your scheduled interview time.</span>
-                  </li>
-                  <li className="flex items-start gap-2">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 shrink-0 mt-1.5" />
-                    <span>Keep your registered WhatsApp mobile active to receive real-time schedule alerts.</span>
-                  </li>
-                  <li className="flex items-start gap-2">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 shrink-0 mt-1.5" />
-                    <span>Please join 10–15 minutes early to test your audio, microphone, and camera setup.</span>
-                  </li>
-                  <li className="flex items-start gap-2">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 shrink-0 mt-1.5" />
-                    <span>Ensure a quiet, well-lit environment and stable high-speed internet connectivity.</span>
-                  </li>
-                </ul>
-              </div>
-
-              {/* Print / Download Button */}
-              <div className="pt-2 border-t border-emerald-200/80">
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs active:scale-98 cursor-pointer"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Download Interview Confirmation</span>
-                </button>
-              </div>
-
-            </div>
-          </div>
-        ) : (
-          /* ── SCENARIO B: NO PAYMENT REQUIRED OR PAYMENT CONFIRMED ── */
-          <div className="p-5 bg-white border border-slate-200 rounded-2xl shadow-2xs space-y-4">
-            {!isFreeJob && isPaymentVerified && (
-              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between text-xs text-emerald-900">
-                <span className="flex items-center gap-2 font-semibold">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  Fee Payment Confirmed (₹{applicationFeeAmount.toLocaleString('en-IN')})
-                </span>
-                <span className="text-[11px] font-mono text-emerald-700 font-bold">Paid</span>
-              </div>
-            )}
-
-            {bookingGate.mode === 'hr_screening' && !bookingGate.unlocked ? (
-              <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl space-y-2.5">
-                <div className="flex items-start gap-2.5">
-                  <Info className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                  <div className="space-y-1">
-                    <h3 className="text-sm font-bold text-amber-950">HR Screening &amp; Interview Invitation Stage</h3>
-                    <p className="text-xs text-amber-900 leading-relaxed">
-                      {bookingGate.reason ||
-                        'Your application has been submitted for HR Application Screening. Once shortlisted, you will receive an official WhatsApp Interview Invitation (valid for 5 days) unlocking Interview Slot Booking.'}
-                    </p>
-                  </div>
-                </div>
-                {bookingGate.screeningStatus === 'more_info_requested' && (
-                  <button
-                    type="button"
-                    onClick={() => navigate('/candidate/dashboard#more-info')}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer"
-                  >
-                    <span>Respond to HR Request</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            ) : (
-              <>
-            <div>
-              <h3 className="text-sm font-bold text-[#102a43] mb-1">Book Online Interview Slot</h3>
-              <p className="text-xs text-[#486581] leading-relaxed">
-                Choose an available slot for your personal selection interview. Slots are confirmed instantly.
-              </p>
-            </div>
-
-                {slotBookingError && (
-                  <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700">
-                    {slotBookingError}
-                  </div>
-                )}
-
-            <button
-              type="button"
-              onClick={handleOpenSlotPicker}
-              className="w-full inline-flex items-center justify-center gap-2 px-6 py-3 bg-[#16a34a] hover:bg-[#15803d] text-white text-sm font-bold rounded-xl shadow-xs transition-all active:scale-98 cursor-pointer"
-            >
-              <Calendar className="w-4 h-4" />
-              <span>Book Online Interview Slot</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-              </>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* ── 4. NAVIGATION ACTIONS (Secondary & Tertiary) ───────────────────────── */}
-      <div className="pt-2 space-y-2.5">
-        {/* Secondary Action 1: Go to Candidate Dashboard */}
-        <button
-          type="button"
-          onClick={() => navigate('/candidate/dashboard')}
-          className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-[#102a43] border border-slate-300 rounded-xl text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
-        >
-          <LayoutDashboard className="w-4 h-4 text-slate-600" />
-          <span>Go to Candidate Dashboard</span>
-        </button>
-
-        {/* Secondary Action 2: View My Applications */}
-        <button
-          type="button"
-          onClick={() => navigate('/candidate/applications')}
-          className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-xl text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
-        >
-          <FileText className="w-4 h-4 text-slate-500" />
-          <span>View My Applications</span>
-        </button>
-      </div>
+      <ConfirmationJourneySection
+        applicationNumber={activeAppNumber || applicationNumber || 'PENDING'}
+        jobTitle={job.title}
+        projectName={projectName}
+        formattedTimestamp={formattedTimestamp}
+        journey={confirmationJourney}
+        feeAmount={applicationFeeAmount}
+        paymentProcessing={paymentProcessing}
+        paymentError={paymentError}
+        slotBookingError={slotBookingError}
+        onProceedToPayment={handleProceedToPayment}
+        onBookSlot={handleOpenSlotPicker}
+        onGoToDashboard={() => navigate('/candidate/dashboard')}
+        onViewApplications={() => navigate('/candidate/applications')}
+        bookedDetailsSlot={
+          interviewBooking ? (
+            <ConfirmedInterviewCard
+              booking={interviewBooking}
+              jobTitle={job.title}
+              applicationNumber={activeAppNumber || applicationNumber || 'PENDING'}
+            />
+          ) : undefined
+        }
+      />
 
       {/* ── 5. INTERVIEW SLOT PICKER MODAL (Premium Smart Hybrid 2-Tier Picker) ── */}
       {showSlotPicker && (

@@ -3,12 +3,12 @@ import {
   AlertCircle, CheckCircle, Clock, ShieldCheck, XCircle, Check, X,
   Calendar, User, AlertTriangle, ShieldAlert, FileText, Search
 } from 'lucide-react';
-import type { RmsNoShowRequest } from '../../../lib/types';
+import type { RmsNoShowRequest } from '../../lib/types';
 
 interface HRNoShowsAppealsManagerProps {
   requests: RmsNoShowRequest[];
   loading: boolean;
-  onReview: (requestId: string, action: 'approve' | 'reject', remarks?: string) => Promise<void>;
+  onReview: (requestId: string, action: 'approve' | 'reject', remarks?: string, emergencyException?: boolean) => Promise<void>;
   reviewingId: string | null;
   submittingAction: boolean;
 }
@@ -23,6 +23,7 @@ export default function HRNoShowsAppealsManager({
   const [filterStatus, setFilterStatus] = useState<'pending' | 'approved' | 'rejected' | 'all'>('pending');
   const [searchQuery, setSearchQuery] = useState('');
   const [remarksMap, setRemarksMap] = useState<Record<string, string>>({});
+  const [emergencyMap, setEmergencyMap] = useState<Record<string, boolean>>({});
 
   const filteredRequests = requests.filter(req => {
     const daysRemaining = req.expiry_date
@@ -50,10 +51,20 @@ export default function HRNoShowsAppealsManager({
   const approvedCount = requests.filter(r => r.status === 'approved').length;
   const rejectedCount = requests.filter(r => r.status === 'rejected' || r.status === 'expired').length;
 
-  const handleAction = async (requestId: string, action: 'approve' | 'reject') => {
-    const remarks = remarksMap[requestId] || (action === 'approve' ? 'Committee Approved Reattempt' : 'Committee Rejected Appeal');
-    await onReview(requestId, action, remarks);
+  const handleAction = async (requestId: string, action: 'approve' | 'reject', isSecondNoShow = false) => {
+    const emergencyException = isSecondNoShow && action === 'approve' ? Boolean(emergencyMap[requestId]) : false;
+    if (isSecondNoShow && action === 'approve' && (!emergencyException || !(remarksMap[requestId] || '').trim())) {
+      alert('2nd No-Show reattempt requires Super Admin Emergency Exception confirmation and a mandatory justification.');
+      return;
+    }
+    const remarks = (remarksMap[requestId] || '').trim() || (action === 'approve' ? 'Committee Approved Reattempt' : 'Committee Rejected Appeal');
+    await onReview(requestId, action, remarks, emergencyException);
     setRemarksMap(prev => {
+      const copy = { ...prev };
+      delete copy[requestId];
+      return copy;
+    });
+    setEmergencyMap(prev => {
       const copy = { ...prev };
       delete copy[requestId];
       return copy;
@@ -70,7 +81,7 @@ export default function HRNoShowsAppealsManager({
             <span>15-Day Candidate No-Show Appeal Policy &amp; Committee Review</span>
           </div>
           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-400/20 text-rose-200 border border-rose-400/30 uppercase tracking-wide">
-            Draft &mdash; Pending Administrative Approval
+            Active Enterprise Policy &mdash; Committee Queue
           </span>
         </div>
         <p className="text-xs text-rose-100 leading-relaxed max-w-4xl">
@@ -295,35 +306,54 @@ export default function HRNoShowsAppealsManager({
 
                 {/* Decision Actions for Pending Appeals */}
                 {isPending && (
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2 border-t border-primary-100">
-                    <input
-                      type="text"
-                      placeholder="Enter mandatory committee approval / rejection justification..."
-                      value={remarksMap[req.id] || ''}
-                      onChange={e => setRemarksMap(prev => ({ ...prev, [req.id]: e.target.value }))}
-                      className="flex-1 text-xs border border-primary-200 rounded-xl px-3 py-2 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-primary-400 focus:outline-none"
-                    />
+                  <div className="space-y-2.5 pt-2 border-t border-primary-100">
+                    {isSecondNoShow && (
+                      <label className="flex items-start gap-2 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(emergencyMap[req.id])}
+                          onChange={e => setEmergencyMap(prev => ({ ...prev, [req.id]: e.target.checked }))}
+                          className="mt-0.5 rounded border-rose-400 text-rose-700 focus:ring-rose-500"
+                        />
+                        <span>
+                          <strong>Super Admin Emergency Exception Required:</strong> Authorizing a 2nd No-Show reattempt is restricted strictly to Super Admin with mandatory written justification.
+                        </span>
+                      </label>
+                    )}
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                      <input
+                        type="text"
+                        placeholder={isSecondNoShow ? 'Mandatory Super Admin emergency exception or rejection reason...' : 'Enter mandatory committee approval / rejection justification...'}
+                        value={remarksMap[req.id] || ''}
+                        onChange={e => setRemarksMap(prev => ({ ...prev, [req.id]: e.target.value }))}
+                        className="flex-1 text-xs border border-primary-200 rounded-xl px-3 py-2 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-primary-400 focus:outline-none"
+                      />
 
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handleAction(req.id, 'approve')}
-                        disabled={submittingAction || reviewingId === req.id}
-                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-2xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>Authorize Reattempt</span>
-                      </button>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleAction(req.id, 'approve', isSecondNoShow)}
+                          disabled={
+                            submittingAction ||
+                            reviewingId === req.id ||
+                            (isSecondNoShow && (!emergencyMap[req.id] || !(remarksMap[req.id] || '').trim()))
+                          }
+                          className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-2xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>{isSecondNoShow ? 'Authorize Emergency Exception' : 'Authorize Reattempt'}</span>
+                        </button>
 
-                      <button
-                        type="button"
-                        onClick={() => handleAction(req.id, 'reject')}
-                        disabled={submittingAction || reviewingId === req.id}
-                        className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl shadow-2xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                        <span>Reject Appeal</span>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => handleAction(req.id, 'reject', isSecondNoShow)}
+                          disabled={submittingAction || reviewingId === req.id}
+                          className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl shadow-2xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>Reject Appeal</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}

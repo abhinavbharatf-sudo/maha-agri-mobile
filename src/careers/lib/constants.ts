@@ -1,4 +1,39 @@
-import type { ApplicationStatus, DriveType, DriveStatus, StageType, PostingLevel, JobLocationQuestion } from './types';
+import type { ApplicationStatus, DriveType, DriveStatus, StageType, PostingLevel, JobLocationQuestion, RecruitmentModeSwitchReasonCode } from './types';
+
+// ===== Per-Job Recruitment Mode Switch Audit Reasons (Canonical Ordered List) =====
+export interface RecruitmentModeSwitchReasonOption {
+  code: RecruitmentModeSwitchReasonCode;
+  label: string;
+}
+
+export const RECRUITMENT_MODE_SWITCH_REASONS: readonly RecruitmentModeSwitchReasonOption[] = [
+  { code: 'management_decision',            label: 'Management Decision' },
+  { code: 'recruitment_strategy_change',    label: 'Recruitment Strategy Change' },
+  { code: 'high_application_volume',        label: 'High Application Volume' },
+  { code: 'low_application_volume',         label: 'Low Application Volume' },
+  { code: 'hr_screening_requirement',       label: 'HR Screening Requirement' },
+  { code: 'interview_capacity_constraints', label: 'Interview Capacity Constraints' },
+  { code: 'urgent_recruitment_requirement', label: 'Urgent Recruitment Requirement' },
+  { code: 'job_role_eligibility_change',    label: 'Job Role / Eligibility Change' },
+  { code: 'other',                          label: 'Other' },
+] as const;
+
+export const RECRUITMENT_MODE_SWITCH_REASON_MAP: Record<RecruitmentModeSwitchReasonCode, string> =
+  Object.fromEntries(RECRUITMENT_MODE_SWITCH_REASONS.map(r => [r.code, r.label])) as Record<
+    RecruitmentModeSwitchReasonCode,
+    string
+  >;
+
+export function isValidRecruitmentModeSwitchReasonCode(
+  code: string | null | undefined,
+): code is RecruitmentModeSwitchReasonCode {
+  return Boolean(code && Object.prototype.hasOwnProperty.call(RECRUITMENT_MODE_SWITCH_REASON_MAP, code));
+}
+
+export function getRecruitmentModeSwitchReasonLabel(code: string | null | undefined): string {
+  if (!code) return '';
+  return RECRUITMENT_MODE_SWITCH_REASON_MAP[code as RecruitmentModeSwitchReasonCode] || '';
+}
 
 // ===== Application Status Config =====
 export const APPLICATION_STATUS_CONFIG: Record<
@@ -9,9 +44,12 @@ export const APPLICATION_STATUS_CONFIG: Record<
   submitted:              { label: 'Submitted',             color: 'text-blue-700',          bg: 'bg-blue-50',           border: 'border-blue-200',         step: 2  },
   payment_pending:        { label: 'Payment Pending',       color: 'text-amber-700',         bg: 'bg-amber-50',          border: 'border-amber-200',        step: 3  },
   payment_successful:     { label: 'Payment Successful',    color: 'text-green-700',         bg: 'bg-green-50',          border: 'border-green-200',        step: 4  },
+  payment_failed:         { label: 'Payment Failed',        color: 'text-red-700',           bg: 'bg-red-50',            border: 'border-red-200',          step: 3  },
   interview_slot_pending: { label: 'Slot Pending',          color: 'text-purple-700',        bg: 'bg-purple-50',         border: 'border-purple-200',       step: 5  },
   interview_scheduled:    { label: 'Interview Scheduled',   color: 'text-indigo-700',        bg: 'bg-indigo-50',         border: 'border-indigo-200',       step: 6  },
   interview_completed:    { label: 'Interview Completed',   color: 'text-indigo-700',        bg: 'bg-indigo-50',         border: 'border-indigo-200',       step: 7  },
+  no_show:                { label: 'No-Show Recorded',      color: 'text-rose-700',          bg: 'bg-rose-50',           border: 'border-rose-200',         step: 6  },
+  expired:                { label: 'Expired',               color: 'text-slate-600',         bg: 'bg-slate-100',         border: 'border-slate-300',        step: 0  },
   under_review:           { label: 'Under Review',          color: 'text-orange-700',        bg: 'bg-orange-50',         border: 'border-orange-200',       step: 8  },
   selected:               { label: 'Selected',              color: 'text-emerald-700',       bg: 'bg-emerald-50',        border: 'border-emerald-200',      step: 9  },
   wait_list:              { label: 'Wait List',             color: 'text-yellow-700',        bg: 'bg-yellow-50',         border: 'border-yellow-200',       step: 9  },
