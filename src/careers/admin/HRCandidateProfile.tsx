@@ -1,9 +1,9 @@
 import { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  X, User, Phone, MapPin, Briefcase, Calendar, FileText,
-  CreditCard, Clock, MessageSquare, CheckCircle, XCircle,
-  AlertTriangle, ChevronRight, ExternalLink, Download,
+  X, User, Phone, MapPin, Briefcase, FileText,
+  CreditCard, Clock, MessageSquare, CheckCircle,
+  AlertTriangle, ChevronRight, ExternalLink,
   Send, Loader2, Shield, Archive, Trash2, RotateCcw, AlertCircle, ShieldAlert,
   GraduationCap, Award, Printer
 } from 'lucide-react';
@@ -11,11 +11,19 @@ import { determineHighestQualificationIndex, type QualificationEntry } from '../
 import {
   getApplicationForHR, updateApplicationStatus, addApplicationNote,
   verifyDocument, rejectDocument, requestDocumentCorrection,
+  getCandidateDocumentSignedUrl,
   fetchCandidateCRMTimeline, archiveApplication, restoreApplication,
   trashApplication, restoreTrashApplication, permanentlyDeleteApplication,
-  permanentlyDeleteCandidate
+  permanentlyDeleteCandidate,
+  screenApplication, sendInterviewInvitation,
+  listApplicationScreeningLogs, listApplicationInterviewInvitations,
+  switchCandidateWorkflowMode, grantApplicationFeeWaiver,
 } from '../lib/api';
-import type { ApplicationStatus, RmsCandidateDocument } from '../lib/types';
+import type {
+  ApplicationStatus, RmsCandidateDocument,
+  RmsApplicationScreeningLog, RmsInterviewInvitation,
+  InterviewWorkflowMode,
+} from '../lib/types';
 import ApplicationStatusBadge from '../components/ApplicationStatusBadge';
 import { APPLICATION_STATUS_CONFIG } from '../lib/constants';
 import { useAuth } from '../../lib/auth/AuthContext';
@@ -68,7 +76,7 @@ export default function HRCandidateProfile({ applicationId, onClose, onStatusCha
   const { roleKey, permissions } = useAuth();
   const isSuperAdmin =
     roleKey === 'super_admin' ||
-    roleKey === 'SUPER_ADMIN' ||
+    String(roleKey ?? '') === 'SUPER_ADMIN' ||
     roleKey === 'ROOT_SUPER_ADMIN' ||
     permissions.has('super_admin') ||
     permissions.has('all');
@@ -89,6 +97,27 @@ export default function HRCandidateProfile({ applicationId, onClose, onStatusCha
   const [rejectingDoc, setRejectingDoc] = useState<{ id: string; mode: 'reject' | 'correction' } | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [docLoading, setDocLoading] = useState<string | null>(null);
+  const [openingDocId, setOpeningDocId] = useState<string | null>(null);
+  const [docViewError, setDocViewError] = useState<string | null>(null);
+
+  const handleOpenDocument = async (doc: RmsCandidateDocument) => {
+    if (!doc.storage_path) return;
+    setDocViewError(null);
+    setOpeningDocId(doc.id);
+    try {
+      const { url, error } = await getCandidateDocumentSignedUrl(doc.storage_path, 300, 'staff');
+      if (error || !url) {
+        setDocViewError(error || 'Failed to generate temporary signed document URL.');
+        return;
+      }
+      const opened = window.open(url, '_blank', 'noopener,noreferrer');
+      if (!opened) {
+        setDocViewError('Pop-up blocked by browser. Please allow pop-ups to preview candidate documents.');
+      }
+    } finally {
+      setOpeningDocId(null);
+    }
+  };
   
   const [crmTimeline, setCrmTimeline] = useState<any[]>([]);
 
@@ -101,21 +130,128 @@ export default function HRCandidateProfile({ applicationId, onClose, onStatusCha
   const [showEvalModal, setShowEvalModal] = useState(false);
   const [showSelectionModal, setShowSelectionModal] = useState(false);
 
+  // HR Screening & Interview Invitation Workbench state
+  const [screeningLogs, setScreeningLogs] = useState<RmsApplicationScreeningLog[]>([]);
+  const [invitations, setInvitations] = useState<RmsInterviewInvitation[]>([]);
+  const [screeningRemarks, setScreeningRemarks] = useState('');
+  const [screeningBusy, setScreeningBusy] = useState<string | null>(null);
+  const [screeningFeedback, setScreeningFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Individual Workflow Mode Override state
+  const [showOverrideModal, setShowOverrideModal] = useState(false);
+  const [overrideTargetMode, setOverrideTargetMode] = useState<InterviewWorkflowMode>('direct_interview');
+  const [overrideReason, setOverrideReason] = useState('');
+  const [overrideInviteHandling, setOverrideInviteHandling] = useState<'keep' | 'revoke'>('revoke');
+  const [savingOverride, setSavingOverride] = useState(false);
+
+  // Fee Waiver state
+  const [showWaiverModal, setShowWaiverModal] = useState(false);
+  const [waiverReason, setWaiverReason] = useState('');
+  const [savingWaiver, setSavingWaiver] = useState(false);
+
   const load = useCallback(() => {
     setLoading(true);
     getApplicationForHR(applicationId).then(async (d) => {
       setData(d);
       if (d?.application?.candidate_id) {
         try {
-          const res = await fetchCandidateCRMTimeline(d.application.candidate_id);
-          setCrmTimeline(res.data ?? []);
+          const [crmRes, logsRes, invRes] = await Promise.all([
+            fetchCandidateCRMTimeline(d.application.candidate_id),
+            listApplicationScreeningLogs(applicationId),
+            listApplicationInterviewInvitations(applicationId),
+          ]);
+          setCrmTimeline(crmRes.data ?? []);
+          setScreeningLogs(logsRes.data ?? []);
+          setInvitations(invRes.data ?? []);
         } catch (e) {
-          console.error('Failed to load CRM timeline:', e);
+          console.error('Failed to load CRM / screening timeline:', e);
         }
       }
       setLoading(false);
     });
   }, [applicationId]);
+
+  const handleScreeningAction = async (action: 'shortlist' | 'on_hold' | 'reject' | 'request_more_info' | 'internal_remark') => {
+    if ((action === 'on_hold' || action === 'reject' || action === 'request_more_info' || action === 'internal_remark') && !screeningRemarks.trim()) {
+      setScreeningFeedback({ type: 'error', text: 'Please enter clear remarks/instructions before submitting this action.' });
+      return;
+    }
+    setScreeningBusy(action);
+    setScreeningFeedback(null);
+    const res = await screenApplication(applicationId, action, screeningRemarks.trim() || undefined);
+    setScreeningBusy(null);
+    if (res.error) {
+      setScreeningFeedback({ type: 'error', text: res.error });
+      return;
+    }
+    setScreeningRemarks('');
+    setScreeningFeedback({ type: 'success', text: `Screening action (${action.replace(/_/g, ' ')}) recorded.` });
+    onStatusChanged?.();
+    load();
+  };
+
+  const handleWorkflowOverride = async () => {
+    if (!overrideReason.trim()) {
+      setScreeningFeedback({ type: 'error', text: 'A mandatory reason is required for individual candidate workflow override.' });
+      return;
+    }
+    setSavingOverride(true);
+    setScreeningFeedback(null);
+    const res = await switchCandidateWorkflowMode(
+      applicationId,
+      overrideTargetMode,
+      overrideReason.trim(),
+      overrideInviteHandling,
+    );
+    setSavingOverride(false);
+    if (res.error) {
+      setScreeningFeedback({ type: 'error', text: res.error });
+      return;
+    }
+    setShowOverrideModal(false);
+    setOverrideReason('');
+    setScreeningFeedback({ type: 'success', text: `Candidate workflow mode overridden to ${overrideTargetMode === 'direct_interview' ? 'Direct Interview (Mode A)' : 'HR Screening (Mode B)'}.` });
+    onStatusChanged?.();
+    load();
+  };
+
+  const handleGrantFeeWaiver = async () => {
+    if (!waiverReason.trim()) {
+      setActionError('Mandatory audit reason is required to grant a fee exemption/waiver.');
+      return;
+    }
+    setSavingWaiver(true);
+    setActionError(null);
+    const res = await grantApplicationFeeWaiver(applicationId, 'application_fee', waiverReason.trim());
+    setSavingWaiver(false);
+    if (res.error) {
+      setActionError(res.error);
+      return;
+    }
+    setShowWaiverModal(false);
+    setWaiverReason('');
+    setScreeningFeedback({ type: 'success', text: 'Application Fee Waiver granted and logged in immutable audit.' });
+    onStatusChanged?.();
+    load();
+  };
+
+  const handleDispatchInvitation = async () => {
+    setScreeningBusy('send_invite');
+    setScreeningFeedback(null);
+    const res = await sendInterviewInvitation(applicationId, screeningRemarks.trim() || undefined);
+    setScreeningBusy(null);
+    if (res.error) {
+      setScreeningFeedback({ type: 'error', text: res.error });
+      return;
+    }
+    setScreeningRemarks('');
+    setScreeningFeedback({
+      type: 'success',
+      text: 'Official WhatsApp Interview Invitation delivered (valid for 5 days).',
+    });
+    onStatusChanged?.();
+    load();
+  };
 
   useEffect(() => { load(); }, [load]);
 
@@ -147,8 +283,8 @@ export default function HRCandidateProfile({ applicationId, onClose, onStatusCha
           return;
         }
       } else if (confirmAction === 'purge_candidate') {
-        const candId = (data?.candidate as any)?.id || data?.application?.candidate_id;
-        const candMobile = (data?.candidate as any)?.mobile || null;
+        const candId = data?.application?.candidate?.id || data?.application?.candidate_id || '';
+        const candMobile = data?.application?.candidate?.mobile || null;
         const res = await permanentlyDeleteCandidate(candId, candMobile, purgeConfirmationInput);
         err = res.error;
         if (!err) {
@@ -273,12 +409,18 @@ export default function HRCandidateProfile({ applicationId, onClose, onStatusCha
                   <h2 className="text-base font-bold text-primary-900">
                     {String(candidate?.full_name ?? 'Candidate')}
                   </h2>
-                  {app && <ApplicationStatusBadge status={app.status} size="sm" />}
+                  {app && (() => {
+                    const isWaitlisted = app.status === 'wait_list' ||
+                      app.final_selection_status === 'wait_list' ||
+                      (app.status === 'under_review' && typeof app.final_selection_remarks === 'string' && app.final_selection_remarks.includes('[Waitlisted]'));
+                    const displayStatus = isWaitlisted ? 'wait_list' : app.status;
+                    return <ApplicationStatusBadge status={displayStatus} size="sm" />;
+                  })()}
                 </div>
                 <div className="flex items-center gap-3 mt-1 flex-wrap text-xs text-primary-500">
                   <span className="font-mono">{app?.application_number}</span>
-                  {candidate?.mobile && <span className="flex items-center gap-1"><Phone className="w-3 h-3" />{String(candidate.mobile)}</span>}
-                  {candidate?.district && <span className="flex items-center gap-1"><MapPin className="w-3 h-3" />{String(candidate.district)}</span>}
+                  {Boolean(candidate?.mobile) && <span className="flex items-center gap-1"><Phone className="w-3 h-3" />{String(candidate?.mobile)}</span>}
+                  {Boolean(candidate?.district) && <span className="flex items-center gap-1"><MapPin className="w-3 h-3" />{String(candidate?.district)}</span>}
                   {job && <span className="flex items-center gap-1"><Briefcase className="w-3 h-3" />{job.title}</span>}
                 </div>
               </>
@@ -493,7 +635,7 @@ export default function HRCandidateProfile({ applicationId, onClose, onStatusCha
                       <Field label="City" value={String(candidate.city ?? '—')} />
                       <Field label="Pincode" value={String(candidate.pincode ?? '—')} />
                     </Grid2>
-                    {candidate.address_line1 && (
+                    {Boolean(candidate.address_line1) && (
                       <p className="mt-2 text-sm text-primary-700">{String(candidate.address_line1)}{candidate.address_line2 ? `, ${String(candidate.address_line2)}` : ''}</p>
                     )}
                   </Section>
@@ -504,8 +646,238 @@ export default function HRCandidateProfile({ applicationId, onClose, onStatusCha
                       <Field label="Preferred District" value={app?.preferred_district ?? '—'} />
                       <Field label="Submitted" value={app?.submitted_at ? new Date(app.submitted_at).toLocaleDateString('en-IN') : '—'} />
                       <Field label="Current Status" value={APPLICATION_STATUS_CONFIG[app!.status]?.label ?? app!.status} />
+                      <div>
+                        <p className="text-xs text-primary-400 mb-0.5">Workflow Mode</p>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-semibold text-primary-900">
+                            {app?.effective_workflow_mode === 'direct_interview' ? 'Direct Interview (Mode A)' : 'HR Screening (Mode B)'}
+                          </span>
+                          {isAdmin && app && app.status !== 'completed' && app.status !== 'rejected' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOverrideTargetMode(
+                                  app.effective_workflow_mode === 'direct_interview' ? 'hr_screening' : 'direct_interview',
+                                );
+                                setOverrideReason('');
+                                setOverrideInviteHandling('keep');
+                                setShowOverrideModal(true);
+                              }}
+                              className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 transition-colors cursor-pointer"
+                            >
+                              Override Mode
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <Field
+                        label="Screening Status"
+                        value={(app?.screening_status || 'not_required').replace(/_/g, ' ')}
+                      />
                     </Grid2>
                   </Section>
+
+                  {/* HR Screening & WhatsApp Interview Invitation Workbench */}
+                  {app && (
+                    <Section title="HR Screening & WhatsApp Interview Invitation">
+                      <div className="space-y-3 text-xs">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 bg-primary-50/60 border border-primary-100 rounded-xl p-3">
+                          <div>
+                            <span className="text-[10px] font-bold uppercase text-primary-400 block">Screening Decision</span>
+                            <span className="font-bold text-primary-900 capitalize">
+                              {(app.screening_status || 'not_required').replace(/_/g, ' ')}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-[10px] font-bold uppercase text-primary-400 block">Invitation Status</span>
+                            <span className="font-bold text-primary-900 capitalize">
+                              {(app.interview_invitation_status || 'not_sent').replace(/_/g, ' ')}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-[10px] font-bold uppercase text-primary-400 block">5-Day Booking Deadline</span>
+                            <span className="font-bold text-primary-900">
+                              {app.interview_invitation_expires_at
+                                ? new Date(app.interview_invitation_expires_at).toLocaleString('en-IN', {
+                                    day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
+                                  })
+                                : 'Not issued'}
+                            </span>
+                          </div>
+                        </div>
+
+                        {app.more_info_request_note && (
+                          <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-amber-900">
+                            <span className="font-bold block">HR Clarification Request:</span>
+                            <span>{app.more_info_request_note}</span>
+                          </div>
+                        )}
+
+                        {app.more_info_response_note && (
+                          <div className="p-2.5 bg-blue-50 border border-blue-200 rounded-lg text-blue-900">
+                            <span className="font-bold block">Candidate Response Submitted:</span>
+                            <span>{app.more_info_response_note}</span>
+                          </div>
+                        )}
+
+                        {screeningFeedback && (
+                          <div className={`p-2.5 rounded-lg border font-medium ${
+                            screeningFeedback.type === 'success'
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                              : 'bg-red-50 border-red-200 text-red-700'
+                          }`}>
+                            {screeningFeedback.text}
+                          </div>
+                        )}
+
+                        <textarea
+                          rows={2}
+                          value={screeningRemarks}
+                          onChange={e => setScreeningRemarks(e.target.value)}
+                          placeholder="Screening remarks, clarification request instructions, or rejection note..."
+                          className="w-full border border-primary-200 rounded-lg px-3 py-2 text-xs bg-white focus:outline-none focus:border-primary-500"
+                        />
+
+                        {(() => {
+                          const appFee = Number(job?.application_fee_amount ?? 0);
+                          const hasPaidOrWaived = appFee <= 0 || Boolean(app.fee_exempted) || Boolean(data?.payments?.some(p => p.payment_type === 'application_fee' && (p.status === 'success' || p.status === 'waived')));
+                          const validityDays = Number(job?.invitation_validity_days ?? 5) || 5;
+                          return (
+                            <>
+                              {!hasPaidOrWaived && (
+                                <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-lg text-amber-950 flex flex-wrap items-center justify-between gap-2">
+                                  <span>
+                                    <strong>Payment Gate Active:</strong> Application Fee (₹{appFee.toLocaleString('en-IN')}) is unsettled. Shortlisting and interview invitation dispatch are blocked until payment succeeds or a fee waiver is granted.
+                                  </span>
+                                  {isAdmin && (
+                                    <button
+                                      type="button"
+                                      onClick={() => { setActionError(null); setShowWaiverModal(true); }}
+                                      className="text-[11px] font-bold px-2.5 py-1 rounded bg-purple-700 hover:bg-purple-800 text-white cursor-pointer"
+                                    >
+                                      Grant Fee Waiver
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                              <div className="flex flex-wrap gap-2">
+                                <button
+                                  type="button"
+                                  disabled={Boolean(screeningBusy) || !hasPaidOrWaived || app.status === 'draft' || app.screening_status === 'shortlisted'}
+                                  onClick={() => handleScreeningAction('shortlist')}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold disabled:opacity-50 cursor-pointer"
+                                >
+                                  {screeningBusy === 'shortlist' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                                  <span>Shortlist Candidate</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  disabled={
+                                    Boolean(screeningBusy) ||
+                                    !hasPaidOrWaived ||
+                                    app.status === 'draft' ||
+                                    app.status === 'rejected' ||
+                                    (app.effective_workflow_mode !== 'direct_interview' && app.screening_status !== 'shortlisted')
+                                  }
+                                  onClick={handleDispatchInvitation}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold disabled:opacity-50 cursor-pointer"
+                                >
+                                  {screeningBusy === 'send_invite' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                                  <span>
+                                    {app.interview_invitation_status === 'sent' || app.interview_invitation_status === 'expired'
+                                      ? `Re-send WhatsApp Invite (${validityDays}-Day)`
+                                      : `Send WhatsApp Invite (${validityDays}-Day)`}
+                                  </span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  disabled={Boolean(screeningBusy) || app.status === 'draft' || app.screening_status === 'on_hold'}
+                                  onClick={() => handleScreeningAction('on_hold')}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 text-slate-800 hover:bg-slate-100 font-bold disabled:opacity-50 cursor-pointer"
+                                >
+                                  {screeningBusy === 'on_hold' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                                  <span>Put On Hold</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  disabled={Boolean(screeningBusy) || app.status === 'draft'}
+                                  onClick={() => handleScreeningAction('request_more_info')}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-300 text-amber-800 hover:bg-amber-50 font-bold disabled:opacity-50 cursor-pointer"
+                                >
+                                  {screeningBusy === 'request_more_info' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                                  <span>Request More Info</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  disabled={Boolean(screeningBusy) || app.status === 'draft' || app.screening_status === 'rejected'}
+                                  onClick={() => handleScreeningAction('reject')}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-300 text-red-700 hover:bg-red-50 font-bold disabled:opacity-50 cursor-pointer"
+                                >
+                                  {screeningBusy === 'reject' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                                  <span>Reject in Screening</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  disabled={Boolean(screeningBusy)}
+                                  onClick={() => handleScreeningAction('internal_remark')}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-primary-200 text-primary-700 hover:bg-primary-50 font-semibold disabled:opacity-50 cursor-pointer"
+                                >
+                                  {screeningBusy === 'internal_remark' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                                  <span>Add Internal Remark</span>
+                                </button>
+                              </div>
+                            </>
+                          );
+                        })()}
+
+                        {(invitations.length > 0 || screeningLogs.length > 0) && (
+                          <div className="pt-2 border-t border-primary-100 space-y-2">
+                            {invitations.length > 0 && (
+                              <div>
+                                <p className="text-[10px] font-bold uppercase text-primary-500 mb-1">WhatsApp Invitations</p>
+                                <div className="space-y-1">
+                                  {invitations.map(inv => (
+                                    <div key={inv.id} className="flex items-center justify-between gap-2 bg-white border border-primary-100 rounded-lg px-2.5 py-1.5">
+                                      <span className="font-semibold capitalize text-primary-800">{inv.status.replace(/_/g, ' ')}</span>
+                                      <span className="text-primary-500">
+                                        {inv.delivered_at ? `Delivered ${new Date(inv.delivered_at).toLocaleString('en-IN')}` : `Queued ${new Date(inv.queued_at).toLocaleString('en-IN')}`}
+                                        {inv.expires_at ? ` · Expires ${new Date(inv.expires_at).toLocaleDateString('en-IN')}` : ''}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {screeningLogs.length > 0 && (
+                              <div>
+                                <p className="text-[10px] font-bold uppercase text-primary-500 mb-1">Screening Activity Log</p>
+                                <div className="space-y-1 max-h-36 overflow-y-auto">
+                                  {screeningLogs.map(log => (
+                                    <div key={log.id} className="bg-white border border-primary-100 rounded-lg px-2.5 py-1.5 flex items-start justify-between gap-2">
+                                      <div className="min-w-0">
+                                        <span className="font-bold text-primary-800">{log.action.replace(/_/g, ' ')}</span>
+                                        {log.actor_role && <span className="text-primary-400 ml-1">({log.actor_role})</span>}
+                                        {log.remarks && <p className="text-primary-600 break-words">{log.remarks}</p>}
+                                      </div>
+                                      <span className="text-[10px] text-primary-400 shrink-0">
+                                        {new Date(log.created_at).toLocaleDateString('en-IN')}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </Section>
+                  )}
 
                   {/* Preferred Posting Locations & Mobility Consent Section */}
                   {preferredDistrictsList.length > 0 && (
@@ -719,6 +1091,19 @@ export default function HRCandidateProfile({ applicationId, onClose, onStatusCha
               {/* Documents Tab */}
               {tab === 'documents' && (
                 <div className="space-y-3">
+                  {docViewError && (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                      <span>{docViewError}</span>
+                      <button
+                        type="button"
+                        onClick={() => setDocViewError(null)}
+                        className="text-red-500 hover:text-red-700 shrink-0"
+                        aria-label="Dismiss error"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                   {data!.documents.length === 0 ? (
                     <EmptyState icon={FileText} message="No documents uploaded yet." />
                   ) : (
@@ -742,10 +1127,14 @@ export default function HRCandidateProfile({ applicationId, onClose, onStatusCha
                             </div>
                             <div className="flex items-center gap-2 shrink-0">
                               {doc.storage_path && (
-                                <a href={doc.storage_path} target="_blank" rel="noreferrer"
-                                  className="p-1.5 rounded-lg bg-primary-50 hover:bg-primary-100 text-primary-600 transition-colors">
-                                  <ExternalLink className="w-4 h-4" />
-                                </a>
+                                <button
+                                  type="button"
+                                  disabled={openingDocId === doc.id}
+                                  onClick={() => handleOpenDocument(doc)}
+                                  title="View Document (300s signed link)"
+                                  className="p-1.5 rounded-lg bg-primary-50 hover:bg-primary-100 text-primary-600 transition-colors disabled:opacity-60">
+                                  {openingDocId === doc.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <ExternalLink className="w-4 h-4" />}
+                                </button>
                               )}
                               {doc.status === 'uploaded' && (
                                 <>
@@ -800,7 +1189,49 @@ export default function HRCandidateProfile({ applicationId, onClose, onStatusCha
 
               {/* Payments Tab */}
               {tab === 'payments' && (
-                <div className="space-y-3">
+                <div className="space-y-4">
+                  {/* Application Fee Status & Admin Fee Exemption Card */}
+                  <div className="bg-slate-50 border border-primary-200 rounded-xl p-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-bold text-primary-900 uppercase tracking-wider">Application Fee &amp; Exemption Status</p>
+                        <p className="text-xs text-primary-600 mt-0.5">
+                          Configured Job Fee: <strong>₹{Number(app?.job_posting?.application_fee_amount ?? 0).toLocaleString('en-IN')}</strong>
+                          {' · '}
+                          Mode: <strong className="uppercase">{app?.application_type_snapshot || (Number(app?.job_posting?.application_fee_amount ?? 0) > 0 ? 'paid' : 'free')}</strong>
+                        </p>
+                      </div>
+                      {app?.fee_exempted ? (
+                        <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-purple-100 text-purple-800 border border-purple-200">
+                          Application Fee Waived
+                        </span>
+                      ) : Number(app?.job_posting?.application_fee_amount ?? 0) === 0 ? (
+                        <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                          No Application Fee
+                        </span>
+                      ) : data!.payments.some(p => p.payment_type === 'application_fee' && (p.status === 'success' || p.status === 'waived')) ? (
+                        <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                          Payment Successful
+                        </span>
+                      ) : (
+                        isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => { setActionError(null); setShowWaiverModal(true); }}
+                            className="text-xs font-bold px-3 py-1.5 rounded-lg bg-purple-700 hover:bg-purple-800 text-white transition-colors"
+                          >
+                            Grant Fee Waiver
+                          </button>
+                        )
+                      )}
+                    </div>
+                    {app?.fee_exempted && app?.fee_exemption_reason && (
+                      <p className="text-xs text-purple-800 bg-purple-50 border border-purple-200 rounded-lg px-3 py-2">
+                        <strong>Exemption Audit Reason:</strong> {app.fee_exemption_reason}
+                      </p>
+                    )}
+                  </div>
+
                   {data!.payments.length === 0 ? (
                     <EmptyState icon={CreditCard} message="No payment records." />
                   ) : (
@@ -812,16 +1243,17 @@ export default function HRCandidateProfile({ applicationId, onClose, onStatusCha
                           </span>
                           <span className={`text-xs font-bold px-2 py-0.5 rounded-full border ${
                             payment.status === 'success' ? 'text-green-700 bg-green-50 border-green-200' :
+                            payment.status === 'waived' ? 'text-purple-700 bg-purple-50 border-purple-200' :
                             payment.status === 'pending' ? 'text-amber-700 bg-amber-50 border-amber-200' :
                             payment.status === 'failed' ? 'text-red-700 bg-red-50 border-red-200' :
                             'text-neutral-600 bg-neutral-50 border-neutral-200'
-                          }`}>{payment.status}</span>
+                          }`}>{payment.status === 'waived' ? 'waived' : payment.status}</span>
                         </div>
                         <Grid2>
                           <Field label="Amount" value={`₹${Number(payment.amount).toLocaleString('en-IN')}`} />
                           <Field label="Gateway" value={payment.gateway ?? '—'} />
                           {payment.gateway_payment_id && <Field label="Payment ID" value={payment.gateway_payment_id} mono />}
-                          {payment.completed_at && <Field label="Paid On" value={new Date(payment.completed_at).toLocaleDateString('en-IN')} />}
+                          {payment.completed_at && <Field label="Paid / Settled On" value={new Date(payment.completed_at).toLocaleDateString('en-IN')} />}
                         </Grid2>
                         {(payment as { receipt?: { receipt_number: string } }).receipt && (
                           <p className="mt-2 text-xs text-primary-500 font-mono">
@@ -1162,6 +1594,138 @@ export default function HRCandidateProfile({ applicationId, onClose, onStatusCha
             }}
           />
         )}
+
+        {/* Individual Candidate Workflow Mode Override Modal */}
+        <AnimatePresence>
+          {showOverrideModal && app && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+              <motion.div
+                initial={{ opacity: 0, scale: 0.95 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.95 }}
+                className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-primary-100 space-y-4 text-left"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <h3 className="text-base font-bold text-primary-900">Override Individual Workflow Mode</h3>
+                    <p className="text-xs text-primary-500 mt-0.5">{app.application_number} · Payments &amp; bookings preserved</p>
+                  </div>
+                  <button type="button" onClick={() => setShowOverrideModal(false)} className="p-1 rounded-lg hover:bg-primary-50 text-primary-400">
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="space-y-3 text-xs">
+                  <div>
+                    <label className="block font-bold text-primary-800 mb-1">Target Interview Mode</label>
+                    <select
+                      value={overrideTargetMode}
+                      onChange={e => setOverrideTargetMode(e.target.value as InterviewWorkflowMode)}
+                      className="w-full border border-primary-200 rounded-lg px-3 py-2 bg-white text-primary-900 font-semibold"
+                    >
+                      <option value="direct_interview">Mode A: Direct Interview Booking</option>
+                      <option value="hr_screening">Mode B: HR Application Screening</option>
+                    </select>
+                  </div>
+
+                  {overrideTargetMode === 'direct_interview' && (
+                    <div>
+                      <label className="block font-bold text-primary-800 mb-1">Active WhatsApp Invitation Handling</label>
+                      <select
+                        value={overrideInviteHandling}
+                        onChange={e => setOverrideInviteHandling(e.target.value as 'keep' | 'revoke')}
+                        className="w-full border border-primary-200 rounded-lg px-3 py-2 bg-white text-primary-900"
+                      >
+                        <option value="revoke">Revoke unbooked screening invitation</option>
+                        <option value="keep">Keep active invitation metadata</option>
+                      </select>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block font-bold text-primary-800 mb-1">Mandatory Audit Reason *</label>
+                    <textarea
+                      rows={3}
+                      value={overrideReason}
+                      onChange={e => setOverrideReason(e.target.value)}
+                      placeholder="Explain why this individual candidate workflow mode is being overridden..."
+                      className="w-full border border-primary-200 rounded-lg px-3 py-2 bg-white focus:outline-none focus:border-primary-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2">
+                  <button type="button" onClick={() => setShowOverrideModal(false)} className="px-4 py-2 text-xs font-semibold text-primary-700 border border-primary-200 rounded-xl hover:bg-primary-50">
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingOverride || !overrideReason.trim()}
+                    onClick={handleWorkflowOverride}
+                    className="px-4 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl disabled:opacity-50 flex items-center gap-1.5"
+                  >
+                    {savingOverride && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>Save Mode Override</span>
+                  </button>
+                </div>
+              </motion.div>
+            </div>
+          )}
+        </AnimatePresence>
+
+        {/* Application Fee Waiver Modal */}
+        <AnimatePresence>
+          {showWaiverModal && app && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+              <motion.div
+                initial={{ opacity: 0, scale: 0.95 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.95 }}
+                className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-primary-100 space-y-4 text-left"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <h3 className="text-base font-bold text-primary-900">Grant Application Fee Exemption / Waiver</h3>
+                    <p className="text-xs text-primary-500 mt-0.5">{app.application_number} · Marks payment settled as Waived</p>
+                  </div>
+                  <button type="button" onClick={() => setShowWaiverModal(false)} className="p-1 rounded-lg hover:bg-primary-50 text-primary-400">
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {actionError && (
+                  <div className="p-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">{actionError}</div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-bold text-primary-800 mb-1">Mandatory Fee Waiver Reason *</label>
+                  <textarea
+                    rows={3}
+                    value={waiverReason}
+                    onChange={e => setWaiverReason(e.target.value)}
+                    placeholder="e.g., Eligible under SC/ST/PwBD category exemption or Special Executive Approval..."
+                    className="w-full text-xs border border-primary-200 rounded-lg px-3 py-2 bg-white focus:outline-none focus:border-primary-500"
+                  />
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2">
+                  <button type="button" onClick={() => setShowWaiverModal(false)} className="px-4 py-2 text-xs font-semibold text-primary-700 border border-primary-200 rounded-xl hover:bg-primary-50">
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingWaiver || !waiverReason.trim()}
+                    onClick={handleGrantFeeWaiver}
+                    className="px-4 py-2 text-xs font-bold text-white bg-purple-700 hover:bg-purple-800 rounded-xl disabled:opacity-50 flex items-center gap-1.5"
+                  >
+                    {savingWaiver && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>Confirm Fee Waiver</span>
+                  </button>
+                </div>
+              </motion.div>
+            </div>
+          )}
+        </AnimatePresence>
       </motion.div>
     </>
   );
