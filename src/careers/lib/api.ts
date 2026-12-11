@@ -5,7 +5,7 @@
 import { supabase, candidateSupabase } from '../../lib/supabase/client';
 import env from '../../lib/config/env';
 import {
-  sendInterviewConfirmedTemplate,
+  dispatchEntityNotifications,
   sendInterviewInvitationAction,
 } from '../../services/whatsappService';
 import type { Notification } from '../../lib/types/database';
@@ -2425,39 +2425,11 @@ export async function bookApplicationToSlot(applicationId: string, slotId: strin
     },
   };
 
-  // 2. Dispatch Interview Confirmation WhatsApp Template (non-blocking)
-  try {
-    const { data: appData } = await client
-      .from('rms_applications' as never)
-      .select(`
-        job_posting:rms_job_postings(title),
-        candidate:rms_candidate_profiles(full_name, mobile)
-      `)
-      .eq('id', applicationId)
-      .single();
-
-    const app = appData as any;
-    const candidateMobile = app?.candidate?.mobile;
-    const candidateName = app?.candidate?.full_name || 'Candidate';
-    const jobTitle = app?.job_posting?.title || 'Job';
-    const slot = rpcRes.slot;
-    const slotDate = slot?.slot_date || '';
-    const slotTime = slot?.slot_time?.slice(0, 5) || '';
-    const venueOrLink = slot?.location_or_link || (slot?.mode === 'online' ? 'Online Video Call' : 'Designated Centre');
-
-    if (candidateMobile) {
-      await sendInterviewConfirmedTemplate(
-        candidateMobile,
-        candidateName,
-        jobTitle,
-        slotDate,
-        slotTime,
-        venueOrLink,
-      );
-    }
-  } catch (notifErr) {
-    console.error('[bookApplicationToSlot] Failed to dispatch interview confirmation WhatsApp:', notifErr);
-  }
+  // 2. Immediately dispatch queued Interview Confirmation (`09_mode_ab_interview_slot_booking_confirmation`) cleanly
+  // without duplicating client vs queue sends; 24h & Joining Link reminders remain scheduled in rms_notification_queue.
+  dispatchEntityNotifications(targetAppId).catch(notifErr => {
+    console.warn('[bookApplicationToSlot] Entity WhatsApp dispatch warning:', notifErr);
+  });
 
   return { data: bookingData as RmsInterviewBooking, error: null };
 }
@@ -3955,6 +3927,9 @@ export async function reviewRescheduleRequest(requestId: string, action: 'approv
 
   if (error) return { data: null, error: error.message };
   if (data && data.success === false) return { data: null, error: data.error };
+  if (action === 'approved' && (data as any)?.application_id) {
+    dispatchEntityNotifications((data as any).application_id).catch(() => {});
+  }
   return { data, error: null };
 }
 
@@ -4029,6 +4004,9 @@ export async function reviewNoShowRequest(
 
   if (error) return { data: null, error: error.message };
   if (data && data.success === false) return { data: null, error: data.error || 'Failed to review no-show request.' };
+  if (action === 'approve' && (data as any)?.application_id) {
+    dispatchEntityNotifications((data as any).application_id).catch(() => {});
+  }
   return { data, error: null };
 }
 
@@ -4227,6 +4205,9 @@ export async function recordFinalSelection(
 
   if (error) return { data: null, error: error.message };
   if (data && data.success === false) return { data: null, error: data.error };
+  if (normalizedDecision === 'selected' || normalizedDecision === 'rejected') {
+    dispatchEntityNotifications(applicationId).catch(() => {});
+  }
   return { data, error: null };
 }
 
@@ -4368,6 +4349,9 @@ export async function updateBookingMeetLink(bookingId: string, meetLink: string)
 
   if (error) return { data: null, error: error.message };
   if (data && data.success === false) return { data: null, error: data.error };
+  if ((data as any)?.application_id && meetLink?.trim()) {
+    dispatchEntityNotifications((data as any).application_id).catch(() => {});
+  }
   return { data, error: null };
 }
 
@@ -4578,6 +4562,9 @@ export async function requestCandidateReschedule(
 
     if (data) {
       if (data.success === false) return { data: null, error: data.error || 'Failed to reschedule' };
+      if (data.auto_approved) {
+        dispatchEntityNotifications(applicationId).catch(() => {});
+      }
       return { data, error: null };
     }
   } catch (err: any) {
@@ -4713,6 +4700,9 @@ export async function screenApplication(
   if (data && (data as any).success === false) {
     return { data: data as any, error: (data as any).error || 'Screening update failed.' };
   }
+  if (action === 'shortlist' || action === 'reject') {
+    dispatchEntityNotifications(applicationId).catch(() => {});
+  }
   return { data: data as any, error: null };
 }
 
@@ -4839,6 +4829,9 @@ export async function adminReassignInterviewSlot(
   });
   if (error) return { data: null, error: error.message };
   if (data && data.success === false) return { data: null, error: data.error || 'Slot reassignment failed.' };
+  if ((data as any)?.application_id) {
+    dispatchEntityNotifications((data as any).application_id).catch(() => {});
+  }
   return { data, error: null };
 }
 

@@ -221,7 +221,8 @@ export function buildCandidateConfirmationJourney(
   const gate = isInterviewBookingUnlockedForApplication(
     application,
     job || undefined,
-    'hr_screening'
+    'hr_screening',
+    nowMs,
   );
 
   // Re-evaluate expiry deterministically if caller passed custom nowMs

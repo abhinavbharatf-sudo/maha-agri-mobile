@@ -135,7 +135,8 @@ export function isInterviewBookingUnlockedForApplication(
     >
   > & { job_posting?: Partial<RmsJobPosting> | null },
   jobPosting?: Partial<RmsJobPosting> | null,
-  fallbackMode: InterviewWorkflowMode = 'hr_screening'
+  fallbackMode: InterviewWorkflowMode = 'hr_screening',
+  nowMs: number = Date.now(),
 ): InterviewBookingGateResult {
   const effectiveJob = jobPosting || application?.job_posting || null;
   const rawMode = application?.effective_workflow_mode || effectiveJob?.interview_workflow_mode || fallbackMode;
@@ -150,7 +151,7 @@ export function isInterviewBookingUnlockedForApplication(
   const parsedExpiry = expiresAt ? Date.parse(expiresAt) : NaN;
   const isExpired =
     invitationStatus === 'expired' ||
-    (invitationStatus === 'sent' && Number.isFinite(parsedExpiry) && parsedExpiry <= Date.now());
+    (invitationStatus === 'sent' && Number.isFinite(parsedExpiry) && parsedExpiry <= nowMs);
 
   if (application?.status === 'draft' || application?.status === 'rejected' || application?.status === 'withdrawn') {
     return {

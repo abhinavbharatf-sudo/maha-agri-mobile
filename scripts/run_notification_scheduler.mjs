@@ -32,6 +32,35 @@ import {
 
 const { Client } = pg;
 
+async function processQueueViaEdgeFunction(batchSize = 20) {
+  const supaUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!supaUrl || !serviceKey) return null;
+
+  const endpoint = `${supaUrl.replace(/\/$/, '')}/functions/v1/whatsapp`;
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${serviceKey}`,
+      apikey: serviceKey,
+    },
+    body: JSON.stringify({
+      action: 'processNotificationQueue',
+      batchSize,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data?.success === false) {
+    throw new Error(data?.error || `Edge Function processNotificationQueue failed (HTTP ${res.status})`);
+  }
+  return {
+    claimed: Number(data?.claimed || 0),
+    sent: Number(data?.dispatched || 0),
+    failed: Number(data?.failed || 0),
+  };
+}
+
 async function processQueueBatch(client, batchSize = 20) {
   // Claim items via the hardened atomic RPC
   const { rows: rpcRows } = await client.query(
@@ -193,9 +222,30 @@ async function main() {
   }
   console.log('====================================================================\n');
 
+  const supaUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const useEdgeDispatcher = Boolean(supaUrl && serviceKey);
+
   if (isDryRun) {
     console.log('🛡️ DRY-RUN: Connection string verified. Exiting without modifying database.');
     process.exit(0);
+  }
+
+  if (useEdgeDispatcher) {
+    console.log('Provider:    WHATAPI VIA SUPABASE EDGE FUNCTION (processNotificationQueue)');
+    if (isLoop) {
+      console.log('Starting Edge Function polling loop (every 60 seconds)... Press Ctrl+C to stop.');
+      while (true) {
+        await processQueueViaEdgeFunction(batchSize);
+        await new Promise(r => setTimeout(r, 60000));
+      }
+    } else {
+      const summary = await processQueueViaEdgeFunction(batchSize);
+      console.log('\n====================================================================');
+      console.log(`BATCH SUMMARY: Claimed: ${summary.claimed}, Sent: ${summary.sent}, Failed: ${summary.failed}`);
+      console.log('====================================================================\n');
+    }
+    return;
   }
 
   const client = new Client({

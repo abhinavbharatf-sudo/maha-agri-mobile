@@ -6,7 +6,11 @@
  */
 
 import { supabase, candidateSupabase } from '../../lib/supabase/client';
-import { sendApplicationSubmittedTemplate } from '../../services/whatsappService';
+import {
+  sendApplicationSubmittedTemplate,
+  sendApplicationUnderReviewTemplate,
+  dispatchEntityNotifications,
+} from '../../services/whatsappService';
 import { createApplication, upsertCandidateProfile, resolveCandidateApplication } from '../lib/api';
 import { isDummyOtpMode } from '../lib/dummyOtp';
 import { maskAadhaar } from './utils/verhoeff';
@@ -436,21 +440,47 @@ export async function submitCandidateApplication({
   // 3. Post-Submission Integrations (Non-blocking)
   const mobile = masterProfile.mobile?.trim();
 
-  // WhatsApp Notification Dispatch (free jobs upon registration)
-  if (isFree && mobile && !finalAlreadySubmitted) {
-    sendApplicationSubmittedTemplate(
-      mobile,
-      masterProfile.fullName || 'Candidate',
-      job.title,
-      finalAppNumber
-    )
-      .then(res => {
-        response.whatsappSent = res.success;
-      })
-      .catch(err => {
-        console.warn('[Portal API] WhatsApp dispatch deferred/failed:', err);
-        response.whatsappSent = false;
-      });
+  // WhatsApp Notification Dispatch (ALL applications — Free and Paid — Mode A & Mode B)
+  if (!finalAlreadySubmitted) {
+    if (rpcSuccess && finalAppId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(finalAppId)) {
+      dispatchEntityNotifications(finalAppId)
+        .then(res => {
+          response.whatsappSent = res.success;
+        })
+        .catch(err => {
+          console.warn('[Portal API] Entity WhatsApp dispatch deferred/failed:', err);
+          response.whatsappSent = false;
+        });
+    } else if (mobile) {
+      const appIdKey = finalAppId ? `01_mode_ab_application_receive:${finalAppId}` : undefined;
+      sendApplicationSubmittedTemplate(
+        mobile,
+        masterProfile.fullName || 'Candidate',
+        job.title,
+        finalAppNumber,
+        job.department || 'MAHA-AGRI',
+        finalSubmittedAt || undefined,
+        appIdKey,
+        finalAppId || undefined,
+      )
+        .then(res => {
+          response.whatsappSent = res.success;
+          if (isFree && finalStatus === 'submitted' && (job.interview_workflow_mode ?? 'hr_screening') === 'hr_screening') {
+            return sendApplicationUnderReviewTemplate(
+              mobile,
+              masterProfile.fullName || 'Candidate',
+              job.title,
+              finalAppNumber,
+              finalAppId ? `02_mode_b_application_under_review:${finalAppId}` : undefined,
+            );
+          }
+          return undefined;
+        })
+        .catch(err => {
+          console.warn('[Portal API] WhatsApp dispatch deferred/failed:', err);
+          response.whatsappSent = false;
+        });
+    }
   }
 
   // CRM Lead Sync

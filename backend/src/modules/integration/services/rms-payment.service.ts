@@ -96,6 +96,28 @@ export class RmsPaymentService {
     }
   }
 
+  private async triggerEdgeNotificationDispatch(applicationId: string): Promise<void> {
+    const supaUrl = process.env.SUPABASE_URL?.trim();
+    const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+    if (!supaUrl || !serviceKey || !applicationId) return;
+    try {
+      await fetch(`${supaUrl.replace(/\/$/, '')}/functions/v1/whatsapp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${serviceKey}`,
+          apikey: serviceKey,
+        },
+        body: JSON.stringify({
+          action: 'dispatchEntityNotification',
+          application_id: applicationId,
+        }),
+      });
+    } catch (err: any) {
+      this.logger.warn(`Edge notification dispatch skipped/failed for ${applicationId}: ${err?.message || err}`);
+    }
+  }
+
   /**
    * 1. Create secure payment order for a Careers application or onboarding fee.
    * Authoritative fee amount is resolved strictly from PostgreSQL, never from client input.
@@ -460,6 +482,43 @@ export class RmsPaymentService {
             applicationId,
             `Payment failed via webhook (${paymentEntity?.error_description || 'Gateway declined'})`,
           ).catch(() => {});
+
+          const failCand = (await this.prisma.$queryRawUnsafe(
+            `
+              SELECT a.application_number, cp.full_name, cp.mobile, j.title AS job_title
+              FROM public.rms_applications a
+              JOIN public.rms_candidate_profiles cp ON cp.id = a.candidate_id
+              LEFT JOIN public.rms_job_postings j ON j.id = a.job_posting_id
+              WHERE a.id = $1::uuid
+              LIMIT 1
+            `,
+            applicationId,
+          ).catch(() => [])) as any[];
+          const fc = failCand?.[0];
+          if (fc?.mobile) {
+            const failRef = paymentId || orderId || `FAIL-${applicationId.slice(0, 8)}`;
+            await this.prisma.$executeRawUnsafe(
+              `
+                INSERT INTO public.rms_notification_queue (
+                  entity_type, entity_id, event_key, recipient_mobile, template_key, payload, scheduled_for, idempotency_key
+                ) VALUES (
+                  'rms_applications', $1, 'payment_failed', $2, '05_mode_ab_payment_failed_notification',
+                  $3::jsonb, now(), $4
+                ) ON CONFLICT (idempotency_key) DO NOTHING
+              `,
+              applicationId,
+              fc.mobile,
+              JSON.stringify({
+                candidate_name: fc.full_name || 'Candidate',
+                job_title: fc.job_title || 'Recruitment Position',
+                application_number: fc.application_number || 'N/A',
+                transaction_ref: failRef,
+                transaction_date: new Date().toISOString(),
+              }),
+              `pay_failed_${failRef}`,
+            ).catch(() => {});
+            this.triggerEdgeNotificationDispatch(applicationId).catch(() => {});
+          }
         }
       }
       return { status: 'ok', event, processed: true, paymentStatus: 'failed' };
@@ -572,6 +631,15 @@ export class RmsPaymentService {
           params.reason.trim(),
           params.authUserId,
         );
+        await tx.$executeRawUnsafe(
+          `
+            UPDATE public.rms_notification_queue
+            SET status = 'cancelled', last_error = 'Fee waived by Admin', processed_at = now()
+            WHERE entity_id = $1 AND status = 'pending'
+              AND (event_key = 'payment_pending_reminder' OR template_key = '03_mode_ab_payment_pending_reminder')
+          `,
+          params.applicationId,
+        );
       } else {
         await tx.$executeRawUnsafe(
           `UPDATE public.rms_appointment_letters SET onboarding_payment_status = 'waived' WHERE application_id = $1::uuid`,
@@ -601,6 +669,44 @@ export class RmsPaymentService {
       await prisma.$transaction(executeWaiver);
     } else {
       await executeWaiver(prisma);
+    }
+
+    if (pType === 'application_fee') {
+      const waivedCand = (await prisma.$queryRawUnsafe(
+        `
+          SELECT a.application_number,
+                 COALESCE(a.effective_workflow_mode, j.interview_workflow_mode, 'hr_screening') AS effective_workflow_mode,
+                 cp.full_name, cp.mobile, j.title AS job_title
+          FROM public.rms_applications a
+          JOIN public.rms_candidate_profiles cp ON cp.id = a.candidate_id
+          LEFT JOIN public.rms_job_postings j ON j.id = a.job_posting_id
+          WHERE a.id = $1::uuid
+          LIMIT 1
+        `,
+        params.applicationId,
+      ).catch(() => [])) as any[];
+      const wc = waivedCand?.[0];
+      if (wc?.mobile && wc?.effective_workflow_mode === 'hr_screening') {
+        await prisma.$executeRawUnsafe(
+          `
+            INSERT INTO public.rms_notification_queue (
+              entity_type, entity_id, event_key, recipient_mobile, template_key, payload, scheduled_for, idempotency_key
+            ) VALUES (
+              'rms_applications', $1, 'application_under_review', $2, '02_mode_b_application_under_review',
+              $3::jsonb, now(), $4
+            ) ON CONFLICT (idempotency_key) DO NOTHING
+          `,
+          params.applicationId,
+          wc.mobile,
+          JSON.stringify({
+            candidate_name: wc.full_name || 'Candidate',
+            job_title: wc.job_title || 'Recruitment Position',
+            application_number: wc.application_number || 'N/A',
+          }),
+          `app_under_review_${params.applicationId}`,
+        ).catch(() => {});
+        this.triggerEdgeNotificationDispatch(params.applicationId).catch(() => {});
+      }
     }
 
     return {
@@ -730,26 +836,33 @@ export class RmsPaymentService {
     let candName = memoryOrder?.candidateName || 'Candidate';
     let appNum = memoryOrder?.applicationNumber || '';
     let settledAmt = memoryOrder?.amount ?? '';
+    let jobTitle = 'Recruitment Position';
+    let workflowMode = '';
 
-    if (!phone) {
-      const dbCand = (await prisma.$queryRawUnsafe(
-        `
-          SELECT a.application_number, cp.full_name, cp.mobile, p.amount
-          FROM public.rms_applications a
-          JOIN public.rms_candidate_profiles cp ON cp.id = a.candidate_id
-          LEFT JOIN public.rms_payments p ON p.application_id = a.id AND p.gateway_order_id = $2
-          WHERE a.id = $1::uuid
-          LIMIT 1
-        `,
-        params.applicationId,
-        params.orderId,
-      ).catch(() => [])) as any[];
-      if (dbCand?.[0]) {
-        phone = dbCand[0].mobile || undefined;
-        candName = dbCand[0].full_name || candName;
-        appNum = dbCand[0].application_number || appNum;
-        settledAmt = dbCand[0].amount ?? settledAmt;
-      }
+    const dbCand = (await prisma.$queryRawUnsafe(
+      `
+        SELECT a.application_number,
+               COALESCE(a.effective_workflow_mode, j.interview_workflow_mode, 'hr_screening') AS effective_workflow_mode,
+               cp.full_name, cp.mobile,
+               p.amount,
+               j.title AS job_title
+        FROM public.rms_applications a
+        JOIN public.rms_candidate_profiles cp ON cp.id = a.candidate_id
+        LEFT JOIN public.rms_job_postings j ON j.id = a.job_posting_id
+        LEFT JOIN public.rms_payments p ON p.application_id = a.id AND p.gateway_order_id = $2
+        WHERE a.id = $1::uuid
+        LIMIT 1
+      `,
+      params.applicationId,
+      params.orderId,
+    ).catch(() => [])) as any[];
+    if (dbCand?.[0]) {
+      phone = phone || dbCand[0].mobile || undefined;
+      candName = dbCand[0].full_name || candName;
+      appNum = dbCand[0].application_number || appNum;
+      settledAmt = dbCand[0].amount ?? settledAmt;
+      jobTitle = dbCand[0].job_title || jobTitle;
+      workflowMode = dbCand[0].effective_workflow_mode || '';
     }
 
     const feeLabel = paymentType === 'onboarding_fee' ? 'Onboarding Verification Fee' : 'Application Fee';
@@ -761,26 +874,66 @@ export class RmsPaymentService {
     if (phone) {
       await prisma.$executeRawUnsafe(
         `
+          UPDATE public.rms_notification_queue
+          SET status = 'cancelled', last_error = 'Payment completed', processed_at = now()
+          WHERE entity_id = $1 AND status = 'pending'
+            AND (event_key = 'payment_pending_reminder' OR template_key = '03_mode_ab_payment_pending_reminder')
+        `,
+        params.applicationId,
+      ).catch(() => {});
+
+      await prisma.$executeRawUnsafe(
+        `
           INSERT INTO public.rms_notification_queue (
             entity_type, entity_id, event_key, recipient_mobile, template_key, payload, scheduled_for, idempotency_key
           ) VALUES (
-            'rms_applications', $1, $2, $3, 'application_fee_paid',
+            'rms_applications', $1, $2, $3, '04_mode_ab_payment_successful_confirmation',
             $4::jsonb, now(), $5
           ) ON CONFLICT (idempotency_key) DO NOTHING
         `,
         params.applicationId,
         paymentType === 'onboarding_fee' ? 'onboarding_fee_paid' : 'application_fee_paid',
         phone,
-        JSON.stringify({ candidate_name: candName, application_number: appNum, amount: settledAmt, payment_id: params.paymentId }),
+        JSON.stringify({
+          candidate_name: candName,
+          job_title: jobTitle,
+          application_number: appNum,
+          amount: settledAmt,
+          payment_id: params.paymentId,
+          payment_date: new Date().toISOString(),
+        }),
         `pay_confirm_${params.paymentId}`,
       ).catch(() => {});
+
+      if (paymentType === 'application_fee' && workflowMode === 'hr_screening') {
+        await prisma.$executeRawUnsafe(
+          `
+            INSERT INTO public.rms_notification_queue (
+              entity_type, entity_id, event_key, recipient_mobile, template_key, payload, scheduled_for, idempotency_key
+            ) VALUES (
+              'rms_applications', $1, 'application_under_review', $2, '02_mode_b_application_under_review',
+              $3::jsonb, now() + interval '2 seconds', $4
+            ) ON CONFLICT (idempotency_key) DO NOTHING
+          `,
+          params.applicationId,
+          phone,
+          JSON.stringify({
+            candidate_name: candName,
+            job_title: jobTitle,
+            application_number: appNum,
+          }),
+          `app_under_review_${params.applicationId}`,
+        ).catch(() => {});
+      }
+
+      this.triggerEdgeNotificationDispatch(params.applicationId).catch(() => {});
 
       try {
         await this.notificationService.dispatchNotification({
           channel: NotificationChannel.WHATSAPP,
           recipient: phone,
           messageText: `Dear ${candName}, your ${feeLabel} of ₹${settledAmt} for Application ${appNum} has been received successfully via Razorpay (Ref: ${params.paymentId}). ${nextStep}`,
-          templateId: paymentType === 'onboarding_fee' ? 'onboarding_fee_paid' : 'application_fee_paid',
+          templateId: '04_mode_ab_payment_successful_confirmation',
         });
       } catch (notifErr: any) {
         this.logger.warn(`Failed to dispatch WhatsApp ${feeLabel} confirmation: ${notifErr.message}`);
