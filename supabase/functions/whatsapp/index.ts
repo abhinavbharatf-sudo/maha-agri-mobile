@@ -17,6 +17,39 @@ const OTP_LETTER_SIGNING_TEMPLATE =
 const OTP_LETTER_SIGNING_ROUTE =
   (Deno.env.get("WHATAPI_LETTER_SIGNING_OTP_ROUTE") || "").trim() || "otp";
 
+function maskPhoneForLog(value: unknown): string {
+  const digits = String(value || "").replace(/\D/g, "");
+  if (!digits) return "[MASKED]";
+  const tail = digits.slice(-4);
+  return `******${tail}`;
+}
+
+function sanitizeLogPayload(payload: Record<string, any>): Record<string, unknown> {
+  const safeLogPayload: Record<string, unknown> = { ...payload };
+  if ("phone" in safeLogPayload) safeLogPayload.phone = maskPhoneForLog(safeLogPayload.phone);
+  if ("number" in safeLogPayload) safeLogPayload.number = maskPhoneForLog(safeLogPayload.number);
+  if ("otp" in safeLogPayload) safeLogPayload.otp = "******";
+  if (
+    (safeLogPayload.type === "otp" ||
+      safeLogPayload.template === "otp" ||
+      safeLogPayload.template === OTP_LOGIN_TEMPLATE ||
+      safeLogPayload.template === OTP_LETTER_SIGNING_TEMPLATE) &&
+    "var1" in safeLogPayload
+  ) {
+    safeLogPayload.var1 = "******";
+  } else {
+    for (const key of Object.keys(safeLogPayload)) {
+      if (/^var\d+$/.test(key) && safeLogPayload[key]) {
+        safeLogPayload[key] = "[REDACTED]";
+      }
+    }
+  }
+  if (safeLogPayload.data && typeof safeLogPayload.data === "object") {
+    safeLogPayload.data = "[REDACTED_DATA]";
+  }
+  return safeLogPayload;
+}
+
 function normalizeMobile(phone: string): string {
   let cleaned = phone.replace(/[\+\s\-\(\)]/g, "");
   if (cleaned.length === 10) {
@@ -650,21 +683,8 @@ async function callWhatApiWebhook(payload: Record<string, any>) {
       console.log(`[OUTGOING WHATSAPP REQUEST] Action/Trigger Source: ${payload.action || 'Unknown (Raw Webhook)'}`);
       console.log(`[OUTGOING WHATSAPP REQUEST] Template: ${payload.template}`);
       console.log(`[OUTGOING WHATSAPP REQUEST] Type: ${payload.type}`);
-      console.log(`[OUTGOING WHATSAPP REQUEST] Phone: ${payload.phone || payload.number}`);
-      const safeLogPayload: Record<string, unknown> = { ...payload };
-      if ("otp" in safeLogPayload) safeLogPayload.otp = "******";
-      if (
-        (safeLogPayload.type === "otp" ||
-          safeLogPayload.template === "otp" ||
-          safeLogPayload.template === OTP_LOGIN_TEMPLATE ||
-          safeLogPayload.template === OTP_LETTER_SIGNING_TEMPLATE) &&
-        "var1" in safeLogPayload
-      ) {
-        safeLogPayload.var1 = "******";
-      }
-      if (safeLogPayload.data && typeof safeLogPayload.data === "object" && "otp" in (safeLogPayload.data as Record<string, unknown>)) {
-        safeLogPayload.data = { ...(safeLogPayload.data as Record<string, unknown>), otp: "******" };
-      }
+      console.log(`[OUTGOING WHATSAPP REQUEST] Phone: ${maskPhoneForLog(payload.phone || payload.number)}`);
+      const safeLogPayload = sanitizeLogPayload(payload);
       console.log(`[OUTGOING WHATSAPP REQUEST] Payload:`, JSON.stringify(safeLogPayload));
 
       const response = await fetch(webhookUrl, {
@@ -678,8 +698,8 @@ async function callWhatApiWebhook(payload: Record<string, any>) {
 
       const status = response.status;
 
-      // Logging requirement: Phone Number, Message Type, Request Time, HTTP Status, Error Message
-      const logInfo = `Phone: ${payload.number || payload.phone} | Type: ${payload.message || payload.type} | Time: ${requestTime} | Status: ${status}`;
+      // Logging requirement: Masked Phone Number, Message Type, Request Time, HTTP Status
+      const logInfo = `Phone: ${maskPhoneForLog(payload.number || payload.phone)} | Type: ${payload.message || payload.type} | Time: ${requestTime} | Status: ${status}`;
       
       if (status === 200) {
         console.log(`[Success] ${logInfo}`);
@@ -759,7 +779,7 @@ Deno.serve(async (req: Request) => {
       const phone = normalizeMobile(payload.phone);
       const clientIp = (req.headers.get("cf-connecting-ip") || req.headers.get("x-real-ip") || "").trim();
       
-      console.log(`[generateOtp] Request received for phone: ${phone} (IP: ${clientIp ? 'provided' : 'none'})`);
+      console.log(`[generateOtp] Request received for phone: ${maskPhoneForLog(phone)} (IP: ${clientIp ? 'provided' : 'none'})`);
       
       const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
       
@@ -847,7 +867,7 @@ Deno.serve(async (req: Request) => {
       const token = payload.token;
       const clientIp = (req.headers.get("cf-connecting-ip") || req.headers.get("x-real-ip") || "").trim();
 
-      console.log(`[verifyOtp] Request received for phone: ${phone}`);
+      console.log(`[verifyOtp] Request received for phone: ${maskPhoneForLog(phone)}`);
 
       const encoder = new TextEncoder();
       const data = encoder.encode(token);
@@ -941,7 +961,7 @@ Deno.serve(async (req: Request) => {
           password: newSecurePassword,
           phone_confirm: true
         });
-        console.log(`[verifyOtp] updateUserById() response: Data=${JSON.stringify(updateData)}, Error=${JSON.stringify(updateError)}`);
+        console.log(`[verifyOtp] updateUserById() status: userId=${updateData?.user?.id || existingUserId}, error=${updateError?.message || 'none'}`);
         if (updateError) {
           return new Response(JSON.stringify({ error: updateError.message }), { status: 500, headers: corsHeaders });
         }
@@ -951,7 +971,7 @@ Deno.serve(async (req: Request) => {
           password: newSecurePassword,
           phone_confirm: true
         });
-        console.log(`[verifyOtp] createUser() response: Data=${JSON.stringify(createData)}, Error=${JSON.stringify(createError)}`);
+        console.log(`[verifyOtp] createUser() status: userId=${createData?.user?.id || 'none'}, error=${createError?.message || 'none'}`);
         if (createError) {
           // If user already exists in auth.users, find and update them safely
           if (createError.message?.toLowerCase().includes('already') || (createError as any).status === 422) {
@@ -1075,7 +1095,7 @@ Deno.serve(async (req: Request) => {
         }
 
         if (recentSent) {
-          console.log(`[sendTemplate:welcome] Cooldown active for ${phone}. Last sent at ${recentSent.sent_at}. Skipping send.`);
+          console.log(`[sendTemplate:welcome] Cooldown active for ${maskPhoneForLog(phone)}. Last sent at ${recentSent.sent_at}. Skipping send.`);
           return new Response(JSON.stringify({
             success: true,
             skipped: true,
@@ -1101,7 +1121,7 @@ Deno.serve(async (req: Request) => {
           .maybeSingle();
 
         if (inFlight) {
-          console.warn(`[sendTemplate:welcome] Concurrent in-flight request detected for ${phone}. Skipping duplicate.`);
+          console.warn(`[sendTemplate:welcome] Concurrent in-flight request detected for ${maskPhoneForLog(phone)}. Skipping duplicate.`);
           return new Response(JSON.stringify({
             success: true,
             skipped: true,
@@ -1146,7 +1166,7 @@ Deno.serve(async (req: Request) => {
           action: "sendTemplate"
         };
 
-        console.log(`[sendTemplate:welcome] Dispatching to webhook for ${phone}...`);
+        console.log(`[sendTemplate:welcome] Dispatching to webhook for ${maskPhoneForLog(phone)}...`);
         try {
           const webhookResponse = await callWhatApiWebhook(webhookPayload);
           console.log(`[sendTemplate:welcome] Webhook response:`, JSON.stringify(webhookResponse));
@@ -1171,7 +1191,7 @@ Deno.serve(async (req: Request) => {
         } catch (webhookErr) {
           // 6. Provider failed -> Mark as 'failed', DO NOT mark as 'sent'
           const errMsg = webhookErr instanceof Error ? webhookErr.message : String(webhookErr);
-          console.error(`[sendTemplate:welcome] Webhook call failed for ${phone}:`, errMsg);
+          console.error(`[sendTemplate:welcome] Webhook call failed for ${maskPhoneForLog(phone)}:`, errMsg);
 
           if (logId) {
             await supabase
@@ -1236,7 +1256,7 @@ Deno.serve(async (req: Request) => {
         ...varsObj
       };
 
-      console.log(`[Path B] Final Webhook Payload:`, JSON.stringify(webhookPayload));
+      console.log(`[Path B] Final Webhook Payload:`, JSON.stringify(sanitizeLogPayload(webhookPayload)));
       const webhookResponse = await callWhatApiWebhook(webhookPayload);
       console.log(`[Path B] Webhook Response:`, JSON.stringify(webhookResponse));
 

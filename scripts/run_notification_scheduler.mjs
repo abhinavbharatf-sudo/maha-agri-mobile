@@ -32,6 +32,11 @@ import {
 
 const { Client } = pg;
 
+function maskMobile(value) {
+  const digits = String(value || '').replace(/\D/g, '');
+  return digits ? `******${digits.slice(-4)}` : '[MASKED]';
+}
+
 async function processQueueViaEdgeFunction(batchSize = 20) {
   const supaUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
   const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
@@ -93,7 +98,7 @@ async function processQueueBatch(client, batchSize = 20) {
     console.log(`\n▶ Processing Notification [Queue ID: ${queueId}]`);
     console.log(`   Event:     ${eventKey}`);
     console.log(`   Template:  ${templateKey}`);
-    console.log(`   Recipient: ${recipient}`);
+    console.log(`   Recipient: ${maskMobile(recipient)}`);
 
     try {
       // Check for live WhatsApp credentials
@@ -142,9 +147,9 @@ async function processQueueBatch(client, batchSize = 20) {
       } else {
         // Controlled Staging Simulation
         console.log(`   [SIMULATED DISPATCH] Live WhatsApp credentials not provided in staging.`);
-        console.log(`   Message Body Content: ${JSON.stringify(payload)}`);
+        console.log(`   Message Payload Keys: ${Object.keys(payload).join(', ') || 'none'}`);
         isDelivered = true;
-        deliveryDetails = `Simulated dispatch to ${recipient} in Asia/Kolkata timezone`;
+        deliveryDetails = `Simulated dispatch to ${maskMobile(recipient)} in Asia/Kolkata timezone`;
       }
 
       // Mark queue item as sent

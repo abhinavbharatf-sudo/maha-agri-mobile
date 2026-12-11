@@ -1701,7 +1701,10 @@ DECLARE
   v_booking_status text;
   v_results jsonb := '[]'::jsonb;
 BEGIN
-  IF NOT (public.is_staff() OR auth.uid() IS NULL) THEN
+  IF session_user NOT IN ('postgres', 'service_role')
+     AND current_user NOT IN ('postgres', 'service_role')
+     AND current_setting('request.jwt.claim.role', true) IS DISTINCT FROM 'service_role'
+     AND NOT public.is_staff() THEN
     RETURN jsonb_build_object('success', false, 'error', 'Unauthorized.');
   END IF;
 
@@ -1756,5 +1759,36 @@ BEGIN
   );
 END;
 $$;
+
+-- ── 12. Least-Privilege Function Execution Hardening (Revoke PUBLIC / anon) ─
+REVOKE ALL ON FUNCTION public.rms_submit_application(uuid, text, text, jsonb, jsonb, jsonb) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.rms_submit_application(uuid, text, text, jsonb, jsonb, jsonb) TO authenticated, service_role;
+
+REVOKE ALL ON FUNCTION public.rms_screen_application(uuid, text, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.rms_screen_application(uuid, text, text) TO authenticated, service_role;
+
+REVOKE ALL ON FUNCTION public.rms_book_interview_slot(text, uuid, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.rms_book_interview_slot(text, uuid, text) TO authenticated, service_role;
+
+REVOKE ALL ON FUNCTION public.rms_update_booking_meet_link(uuid, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.rms_update_booking_meet_link(uuid, text) TO authenticated, service_role;
+
+REVOKE ALL ON FUNCTION public.rms_request_reschedule(uuid, uuid, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.rms_request_reschedule(uuid, uuid, text) TO authenticated, service_role;
+
+REVOKE ALL ON FUNCTION public.rms_review_reschedule_request(uuid, text, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.rms_review_reschedule_request(uuid, text, text) TO authenticated, service_role;
+
+REVOKE ALL ON FUNCTION public.rms_admin_reassign_slot(uuid, uuid, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.rms_admin_reassign_slot(uuid, uuid, text) TO authenticated, service_role;
+
+REVOKE ALL ON FUNCTION public.rms_review_no_show_request(uuid, text, text, boolean) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.rms_review_no_show_request(uuid, text, text, boolean) TO authenticated, service_role;
+
+REVOKE ALL ON FUNCTION public.rms_record_final_selection(uuid, text, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.rms_record_final_selection(uuid, text, text) TO authenticated, service_role;
+
+REVOKE ALL ON FUNCTION public.rms_process_notification_batch(int) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.rms_process_notification_batch(int) TO authenticated, service_role;
 
 COMMIT;

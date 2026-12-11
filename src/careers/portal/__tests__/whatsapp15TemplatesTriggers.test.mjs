@@ -263,5 +263,17 @@ describe('MAHA-AGRI RMS — 15 Meta-Approved WhatsApp Templates & Lifecycle Trig
       /GRANT EXECUTE ON FUNCTION public\.rms_enqueue_interview_reminders\([\s\S]*?\)\s*TO service_role;/,
       'Must grant execute on helper rms_enqueue_interview_reminders strictly to service_role',
     );
+
+    // Batch processor must fail closed (no `OR auth.uid() IS NULL`) & revoke PUBLIC/anon across RPCs
+    assert.ok(!migSrc.includes('OR auth.uid() IS NULL'), 'Batch RPC must never allow unauthenticated auth.uid() IS NULL bypass');
+    assert.ok(migSrc.includes('REVOKE ALL ON FUNCTION public.rms_process_notification_batch(int) FROM PUBLIC, anon;'));
+
+    // Edge Function & Scheduler must never emit raw phone numbers or unmasked Path B payloads to logs
+    assert.ok(edgeSrc.includes('maskPhoneForLog('));
+    assert.ok(edgeSrc.includes('sanitizeLogPayload('));
+    assert.ok(!edgeSrc.includes('JSON.stringify(webhookPayload)'), 'Path B must log sanitized payload, never raw webhookPayload');
+    const schedulerSrc = readRel('scripts/run_notification_scheduler.mjs');
+    assert.ok(schedulerSrc.includes('maskMobile('));
+    assert.ok(!schedulerSrc.includes('JSON.stringify(payload)'), 'Scheduler fallback must never print raw PII payload');
   });
 });
