@@ -276,4 +276,25 @@ describe('MAHA-AGRI RMS — 15 Meta-Approved WhatsApp Templates & Lifecycle Trig
     assert.ok(schedulerSrc.includes('maskMobile('));
     assert.ok(!schedulerSrc.includes('JSON.stringify(payload)'), 'Scheduler fallback must never print raw PII payload');
   });
+
+  test('7. enforces PostgREST service_role guards, whatsapp_message_logs grants, and clean queue completion writes', () => {
+    const edgeSrc = readRel('supabase/functions/whatsapp/index.ts');
+    const fixMigSrc = readRel('supabase/migrations/20261211010000_fix_postgrest_service_role_and_wml_grants.sql');
+
+    // Queue table has no sent_at column; dispatchQueueItems must not send sent_at to rms_notification_queue
+    const msgIdIdx = edgeSrc.indexOf('const msgId = String(');
+    const queueSentBlock = edgeSrc.slice(
+      edgeSrc.indexOf('.from("rms_notification_queue").update({', msgIdIdx),
+      edgeSrc.indexOf('.from("whatsapp_message_logs").upsert({', msgIdIdx)
+    );
+    assert.ok(queueSentBlock.includes('status: "sent"'));
+    assert.ok(!queueSentBlock.includes('sent_at:'), 'rms_notification_queue update must not write non-existent sent_at column');
+    assert.ok(edgeSrc.includes('if (confirmError || !confirmResult || confirmResult.success === false)'));
+
+    // Migration restores service_role DML grants on whatsapp_message_logs and fixes current_user PostgREST guard
+    assert.ok(fixMigSrc.includes('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.whatsapp_message_logs TO service_role;'));
+    assert.ok(fixMigSrc.includes("current_user NOT IN ('postgres', 'service_role')"));
+    assert.ok(fixMigSrc.includes('REVOKE ALL ON FUNCTION public.rms_confirm_interview_invitation_delivery('));
+    assert.ok(fixMigSrc.includes('REVOKE ALL ON FUNCTION public.rms_process_invitation_automation('));
+  });
 });

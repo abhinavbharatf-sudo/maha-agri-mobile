@@ -617,15 +617,17 @@ async function dispatchQueueItems(serviceClient: any, items: any[]) {
       });
       const msgId = String(resp?.message_id || resp?.id || resp?.messages?.[0]?.id || "").trim() || null;
 
-      await serviceClient.from("rms_notification_queue").update({
+      const { error: queueSentErr } = await serviceClient.from("rms_notification_queue").update({
         status: "sent",
         delivery_status: "sent",
         provider_message_id: msgId,
-        sent_at: new Date().toISOString(),
         processed_at: new Date().toISOString(),
       }).eq("id", item.queue_id);
+      if (queueSentErr) {
+        console.error(`[dispatchQueueItems] Queue sent-status update error (${item.queue_id}):`, JSON.stringify(queueSentErr));
+      }
 
-      await serviceClient.from("whatsapp_message_logs").upsert({
+      const { error: wmlErr } = await serviceClient.from("whatsapp_message_logs").upsert({
         ...(logIdempotencyKey ? { idempotency_key: logIdempotencyKey } : {}),
         mobile_number: phone,
         template_name: resolved.templateSlug,
@@ -635,6 +637,9 @@ async function dispatchQueueItems(serviceClient: any, items: any[]) {
         sent_at: new Date().toISOString(),
         api_response: resp || {},
       }, logIdempotencyKey ? { onConflict: "idempotency_key" } : undefined);
+      if (wmlErr) {
+        console.error(`[dispatchQueueItems] whatsapp_message_logs upsert error (${item.queue_id}):`, JSON.stringify(wmlErr));
+      }
       sentCount++;
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
@@ -1661,13 +1666,16 @@ Deno.serve(async (req: Request) => {
         }
       );
 
-      if (confirmError) {
-        console.error("[sendInterviewInvitation] Confirmation RPC error:", JSON.stringify(confirmError));
+      if (confirmError || !confirmResult || confirmResult.success === false) {
+        console.error(
+          "[sendInterviewInvitation] Confirmation RPC error:",
+          JSON.stringify(confirmError || confirmResult || { error: "Unknown confirmation failure" })
+        );
         return new Response(JSON.stringify({
           success: false,
           code: "CONFIRMATION_FAILED",
           invitation_id: rpcResult.invitation_id,
-          error: "WhatsApp message sent, but invitation status update failed.",
+          error: confirmResult?.error || "WhatsApp message sent, but invitation status update failed.",
         }), {
           status: 500,
           headers: { ...corsHeaders, "Content-Type": "application/json" },
