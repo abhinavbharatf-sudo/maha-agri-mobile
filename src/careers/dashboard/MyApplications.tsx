@@ -348,6 +348,7 @@ export default function MyApplications() {
             const stage4 = journey?.stages.find(s => s.id === 'selection_result');
             const isPaymentPending = app.status === 'payment_pending' || app.status === 'payment_failed';
             const feeAmount = Number(app.job_posting?.application_fee_amount ?? 0);
+            const settledFeeAmount = Number(primaryPayment?.amount ?? feeAmount);
             const isFeeWaived = Boolean(app.fee_exempted) || primaryPayment?.status === 'waived';
             const draftProgress =
               (app.application_data as any)?.draft_progress_label ||
@@ -412,20 +413,20 @@ export default function MyApplications() {
                         <CreditCard className="w-3.5 h-3.5 text-slate-400" />
                         {isFeeWaived ? (
                           <span className="text-purple-700 font-semibold">Application Fee Waived</span>
-                        ) : feeAmount <= 0 || app.application_type_snapshot === 'free' ? (
-                          <span className="text-emerald-700 font-semibold">No Application Fee</span>
                         ) : primaryPayment?.status === 'success' ? (
                           <span className="text-emerald-700 font-semibold">
-                            Payment Successful (₹{feeAmount})
+                            Payment Successful (₹{settledFeeAmount})
                             {primaryPayment.gateway_payment_id ? ` · Ref: ${primaryPayment.gateway_payment_id}` : ''}
                             {primaryPayment.completed_at
                               ? ` · ${new Date(primaryPayment.completed_at).toLocaleDateString('en-IN')}`
                               : ''}
                           </span>
                         ) : primaryPayment?.status === 'initiated' ? (
-                          <span className="text-amber-700 font-semibold">Verification Pending (₹{feeAmount})</span>
+                          <span className="text-amber-700 font-semibold">Verification Pending (₹{settledFeeAmount})</span>
                         ) : primaryPayment?.status === 'failed' || app.status === 'payment_failed' ? (
-                          <span className="text-rose-700 font-semibold">Payment Failed (₹{feeAmount})</span>
+                          <span className="text-rose-700 font-semibold">Payment Failed (₹{settledFeeAmount})</span>
+                        ) : feeAmount <= 0 || app.application_type_snapshot === 'free' ? (
+                          <span className="text-emerald-700 font-semibold">No Application Fee</span>
                         ) : (
                           <span className="text-amber-700 font-semibold">Payment Pending (₹{feeAmount})</span>
                         )}

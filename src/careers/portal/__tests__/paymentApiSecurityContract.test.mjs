@@ -65,3 +65,50 @@ test('All Careers frontend payment callers attach JWT Authorization Bearer heade
   }
   assert.ok(paymentsSrc.includes("app.status === 'onboarding_pending' ? 'onboarding_fee' : 'application_fee'"));
 });
+
+test('Candidate portal payment, document, training, and letter read helpers use candidateSupabase session', () => {
+  const apiSrc = readRel('src/careers/lib/api.ts');
+  assert.ok(apiSrc.includes('async function getPreferredCandidateClient()'));
+  for (const fnName of [
+    'getMyDocuments',
+    'getApplicationPayments',
+    'getMyTraining',
+    'getMyAppointmentLetter',
+    'getMyPayments',
+    'getMyAllAppointmentLetters',
+  ]) {
+    const startIdx = apiSrc.indexOf(`export async function ${fnName}(`);
+    assert.ok(startIdx !== -1, `${fnName} must exist in src/careers/lib/api.ts`);
+    const bodySlice = apiSrc.slice(startIdx, startIdx + 700);
+    assert.ok(
+      bodySlice.includes('getPreferredCandidateClient()'),
+      `${fnName} must resolve candidateSupabase session via getPreferredCandidateClient() so RLS-protected rows load after login/payment`,
+    );
+  }
+  const getMyPaymentsStart = apiSrc.indexOf('export async function getMyPayments(');
+  const getMyPaymentsSlice = apiSrc.slice(getMyPaymentsStart, getMyPaymentsStart + 500);
+  assert.ok(
+    !getMyPaymentsSlice.includes('is_trashed'),
+    'getMyPayments must not filter rms_applications by non-existent is_trashed column',
+  );
+});
+
+test('Offline/manual reference payment creation is completely removed from frontend and blocked in DB RLS', () => {
+  const apiSrc = readRel('src/careers/lib/api.ts');
+  const migrationSrc = readRel('supabase/migrations/20261211100000_rms_revoke_candidate_direct_payment_insert.sql');
+  assert.ok(!paymentsSrc.includes('Generate Offline Reference'), 'Payments UI must not render Generate Offline Reference');
+  assert.ok(!paymentsSrc.includes('handleRegisterIntent'), 'Payments UI must not include offline reference handler');
+  assert.ok(!paymentsSrc.includes('initiateApplicationPayment'), 'Payments UI must not import initiateApplicationPayment');
+  assert.ok(!apiSrc.includes('initiateApplicationPayment'), 'api.ts must not expose client-side rms_payments insert helper');
+  assert.ok(migrationSrc.includes('DROP POLICY IF EXISTS "rms_payments_insert_own" ON public.rms_payments;'));
+  assert.ok(migrationSrc.includes('DROP POLICY IF EXISTS "rms_receipts_insert" ON public.rms_payment_receipts;'));
+  assert.ok(migrationSrc.includes('REVOKE INSERT ON public.rms_payments FROM anon, authenticated;'));
+
+  const lifecycleSrc = readRel('src/careers/lib/recruitmentLifecycle.ts');
+  const myAppsSrc = readRel('src/careers/dashboard/MyApplications.tsx');
+  assert.ok(lifecycleSrc.includes('!hasPaidAppFee'), 'Settled payment record must override legacy free snapshot');
+  assert.ok(
+    myAppsSrc.indexOf("primaryPayment?.status === 'success'") < myAppsSrc.indexOf("app.application_type_snapshot === 'free'"),
+    'MyApplications must render settled Payment Successful chip before No Application Fee fallback',
+  );
+});

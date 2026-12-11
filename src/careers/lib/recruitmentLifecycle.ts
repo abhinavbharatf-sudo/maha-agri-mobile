@@ -371,23 +371,26 @@ export function evaluateApplicationRecruitmentJourney(
     appFeePayments[0];
   const onboardingFeePayment = appPayments.find(p => p.payment_type === 'onboarding_fee');
 
-  const resolvedFeeAmount =
-    Number(job?.application_fee_amount ?? 0) > 0
-      ? Number(job?.application_fee_amount ?? 0)
-      : app.application_type_snapshot === 'paid' && Number(appFeePayment?.amount ?? 0) > 0
-      ? Number(appFeePayment?.amount ?? 0)
-      : 0;
-  const isFreeJob =
-    app.application_type_snapshot === 'free' ||
-    (resolvedFeeAmount === 0 &&
-      !(app.application_type_snapshot === 'paid' && (app.status === 'payment_pending' || app.status === 'payment_failed')));
-
   // Helper to determine if payment is successful/waived
   const isPaymentSuccess = (p?: any) => {
     if (!p) return false;
     const s = p.status || p.payment_status;
     return s === 'success' || s === 'completed' || s === 'waived';
   };
+  const hasPaidAppFee = appFeePayment?.status === 'success' || (appFeePayment as any)?.payment_status === 'completed';
+
+  const paidAmount = Number(appFeePayment?.amount ?? 0);
+  const resolvedFeeAmount =
+    Number(job?.application_fee_amount ?? 0) > 0
+      ? Number(job?.application_fee_amount ?? 0)
+      : paidAmount > 0
+      ? paidAmount
+      : 0;
+  const isFreeJob =
+    !hasPaidAppFee &&
+    (app.application_type_snapshot === 'free' ||
+      (resolvedFeeAmount === 0 &&
+        !(app.application_type_snapshot === 'paid' && (app.status === 'payment_pending' || app.status === 'payment_failed'))));
 
   // ─────────────────────────────────────────────────────────────────────────────
   // STAGE 1: Application Submitted
@@ -427,10 +430,10 @@ export function evaluateApplicationRecruitmentJourney(
     stage2LockReason = PREREQUISITE_LOCK_MESSAGES.application_payment;
   } else if (isFeeWaived) {
     stage2State = 'completed';
+  } else if (hasPaidAppFee || isPaymentSuccess(appFeePayment)) {
+    stage2State = 'completed';
   } else if (isFreeJob) {
     stage2State = 'not_applicable';
-  } else if (isPaymentSuccess(appFeePayment)) {
-    stage2State = 'completed';
   } else if (isVerificationPending) {
     stage2State = 'in_progress';
   } else {
@@ -443,10 +446,10 @@ export function evaluateApplicationRecruitmentJourney(
     ? 'Locked'
     : isFeeWaived
     ? 'Application Fee Waived'
+    : hasPaidAppFee || stage2State === 'completed'
+    ? 'Payment Successful'
     : isFreeJob
     ? 'No Application Fee'
-    : stage2State === 'completed'
-    ? 'Payment Successful'
     : isVerificationPending
     ? 'Payment Verification Pending'
     : isFeeFailed
@@ -459,10 +462,10 @@ export function evaluateApplicationRecruitmentJourney(
     ? (app.fee_exemption_reason
         ? `Application Fee Waived (${app.fee_exemption_reason}).`
         : 'Application Fee Waived by administrative / category exemption.')
+    : hasPaidAppFee || stage2State === 'completed'
+    ? `Payment of ₹${paidAmountDisplay} successful${appFeePayment?.gateway_payment_id ? ` · Ref: ${appFeePayment.gateway_payment_id}` : ''}${appFeePayment?.completed_at ? ` · Paid on ${formatRecruitmentDate(appFeePayment.completed_at)}` : ''}.`
     : isFreeJob
     ? 'No application fee is required for this position.'
-    : stage2State === 'completed'
-    ? `Payment of ₹${paidAmountDisplay} successful${appFeePayment?.gateway_payment_id ? ` · Ref: ${appFeePayment.gateway_payment_id}` : ''}${appFeePayment?.completed_at ? ` · Paid on ${formatRecruitmentDate(appFeePayment.completed_at)}` : ''}.`
     : isVerificationPending
     ? 'Your payment transaction is currently awaiting gateway verification confirmation.'
     : isFeeFailed

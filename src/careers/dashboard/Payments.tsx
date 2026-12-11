@@ -1,9 +1,9 @@
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { CreditCard, CheckCircle2, AlertCircle, Clock, IndianRupee, FileCheck, Loader2, ShieldCheck, Zap, Award } from 'lucide-react';
+import { CreditCard, CheckCircle2, AlertCircle, Clock, IndianRupee, Loader2, ShieldCheck, Zap, Award } from 'lucide-react';
 import { useCandidateAuth } from '../lib/CandidateAuthContext';
-import { getMyApplications, getMyPayments, initiateApplicationPayment, getMyAllAppointmentLetters, getCandidatePaymentAuthHeaders } from '../lib/api';
+import { getMyApplications, getMyPayments, getMyAllAppointmentLetters, getCandidatePaymentAuthHeaders } from '../lib/api';
 import { buildCashfreeReturnUrl, clearCashfreeReturnQueryParams, executeRmsOrderCheckout, extractCashfreeReturnParams, verifyRmsPaymentOrder } from '../lib/cashfreeCheckout';
 import { isInterviewBookingUnlockedForApplication } from '../lib/recruitmentLifecycle';
 import type { RmsPayment, RmsPaymentReceipt, RmsApplicationWithDetails, RmsAppointmentLetter } from '../lib/types';
@@ -213,35 +213,6 @@ export default function CandidatePayments() {
     }
   };
 
-  // Offline / Reference Registration Fallback
-  const handleRegisterIntent = async (appId: string, feeAmount: number) => {
-    if (!profile) return;
-    setProcessingAppId(appId);
-    setActionMessage(null);
-    try {
-      const { data, error } = await initiateApplicationPayment(appId, feeAmount, 'manual', 'Application Fee');
-      if (error || !data) {
-        setActionMessage({
-          type: 'error',
-          text: error || 'Failed to register payment intent record. Please try again.',
-        });
-        return;
-      }
-      setActionMessage({
-        type: 'success',
-        text: `Payment obligation reference generated: ${data.id.slice(0, 8)}. Awaiting desk verification.`,
-      });
-      await loadData(profile.id);
-    } catch (err: any) {
-      setActionMessage({
-        type: 'error',
-        text: err?.message || 'An unexpected error occurred.',
-      });
-    } finally {
-      setProcessingAppId(null);
-    }
-  };
-
   if (loading) {
     return (
       <div className="space-y-4 max-w-5xl mx-auto pb-12">
@@ -412,17 +383,6 @@ export default function CandidatePayments() {
                           </>
                         )}
                       </button>
-
-                      {!matchingPayment && (
-                        <button
-                          onClick={() => handleRegisterIntent(app.id, fee)}
-                          disabled={isProcessing}
-                          className="py-2.5 px-3.5 border border-primary-200 hover:bg-primary-50 text-primary-700 font-semibold text-xs rounded-xl transition-colors flex items-center gap-1.5 disabled:opacity-50"
-                        >
-                          <FileCheck className="w-4 h-4 text-primary-500" />
-                          <span>Generate Offline Reference</span>
-                        </button>
-                      )}
                     </div>
                   </div>
                 </div>

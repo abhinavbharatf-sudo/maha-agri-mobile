@@ -19,6 +19,11 @@ import {
 } from './jobSlug';
 import { isInterviewBookingUnlockedForApplication } from './recruitmentLifecycle';
 
+async function getPreferredCandidateClient() {
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  return candidateSession ? candidateSupabase : supabase;
+}
+
 export async function getCandidatePaymentAuthHeaders(): Promise<Record<string, string>> {
   const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
   const staffSession = candidateSession ? null : (await supabase.auth.getSession()).data.session;
@@ -1614,7 +1619,8 @@ export async function listTodayInterviews() {
 
 // ===== Documents =====
 export async function getMyDocuments(candidateId: string) {
-  const { data, error } = await supabase
+  const client = await getPreferredCandidateClient();
+  const { data, error } = await client
     .from('rms_candidate_documents' as never)
     .select(`*, application:rms_applications(id, application_number, job_posting:rms_job_postings(title))`)
     .eq('candidate_id', candidateId)
@@ -1637,95 +1643,14 @@ export async function getPendingDocumentVerifications() {
 
 // ===== Payments =====
 export async function getApplicationPayments(applicationId: string) {
-  const { data, error } = await supabase
+  const staffSession = (await supabase.auth.getSession()).data.session;
+  const client = staffSession ? supabase : await getPreferredCandidateClient();
+  const { data, error } = await client
     .from('rms_payments' as never)
     .select(`*, receipt:rms_payment_receipts(*)`)
     .eq('application_id', applicationId)
     .order('created_at', { ascending: false });
   return { data: (data ?? []) as (RmsPayment & { receipt?: RmsPaymentReceipt })[], error };
-}
-
-export async function initiateApplicationPayment(
-  applicationId: string,
-  amount: number,
-  gateway?: 'razorpay' | 'cashfree' | 'manual',
-  feeLabel?: string,
-): Promise<{ data: RmsPayment | null; error: string | null }>;
-export async function initiateApplicationPayment(
-  applicationId: string,
-  paymentType?: 'application_fee' | 'onboarding_fee',
-  gateway?: 'razorpay' | 'cashfree' | 'manual',
-  feeLabel?: string,
-): Promise<{ data: RmsPayment | null; error: string | null }>;
-export async function initiateApplicationPayment(
-  applicationId: string,
-  amountOrPaymentType: number | 'application_fee' | 'onboarding_fee' = 'application_fee',
-  gateway: 'razorpay' | 'cashfree' | 'manual' = 'cashfree',
-  feeLabel?: string,
-): Promise<{ data: RmsPayment | null; error: string | null }> {
-  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
-  const client = candidateSession ? candidateSupabase : supabase;
-
-  const isNumericLegacyCall = typeof amountOrPaymentType === 'number';
-  const inferredPaymentType: 'application_fee' | 'onboarding_fee' = isNumericLegacyCall
-    ? (/onboarding/i.test(feeLabel ?? '') ? 'onboarding_fee' : 'application_fee')
-    : amountOrPaymentType;
-  const defaultLabel = inferredPaymentType === 'onboarding_fee'
-    ? 'Onboarding Verification Fee'
-    : 'Application Processing Fee';
-
-  // Check if an existing pending or success payment already exists for this application and type
-  const { data: existing } = await client
-    .from('rms_payments' as never)
-    .select('id, status, amount, created_at')
-    .eq('application_id', applicationId)
-    .eq('payment_type', inferredPaymentType)
-    .in('status', ['pending', 'initiated', 'success'])
-    .maybeSingle();
-
-  if (existing) {
-    return { data: existing as RmsPayment, error: null };
-  }
-
-  let amount = isNumericLegacyCall ? Math.max(0, Number(amountOrPaymentType) || 0) : 0;
-  const { data: app } = await client
-    .from('rms_applications' as never)
-    .select(`
-      id,
-      job_posting:rms_job_postings(application_fee_amount, onboarding_fee_amount)
-    `)
-    .eq('id', applicationId)
-    .maybeSingle();
-
-  const appJob = (app as { job_posting?: { application_fee_amount?: number; onboarding_fee_amount?: number } | null } | null)?.job_posting;
-  if (appJob) {
-    const authoritativeAmount = inferredPaymentType === 'application_fee'
-      ? Number(appJob.application_fee_amount ?? 0)
-      : Number(appJob.onboarding_fee_amount ?? 0);
-    if (authoritativeAmount > 0 || !isNumericLegacyCall) {
-      amount = authoritativeAmount;
-    }
-  }
-
-  const { data, error } = await client
-    .from('rms_payments' as never)
-    .insert({
-      application_id: applicationId,
-      payment_type: inferredPaymentType,
-      amount,
-      currency: 'INR',
-      fee_label: feeLabel ?? defaultLabel,
-      gateway,
-      status: 'pending',
-    } as never)
-    .select()
-    .single();
-
-  if (error) {
-    console.error('[initiateApplicationPayment] Insert error:', error);
-    return { data: null, error: error.message };
-  }
-  return { data: data as RmsPayment, error: null };
 }
 
 export async function getTodayPayments() {
@@ -1750,7 +1675,8 @@ export async function getTodayPayments() {
 
 // ===== Training =====
 export async function getMyTraining(applicationId: string) {
-  const { data, error } = await supabase
+  const client = await getPreferredCandidateClient();
+  const { data, error } = await client
     .from('rms_training_allocations' as never)
     .select(`*, batch:rms_training_batches(*)`)
     .eq('application_id', applicationId)
@@ -1893,7 +1819,8 @@ export async function allocateCandidateToTrainingBatch(
 
 // ===== Appointment Letters =====
 export async function getMyAppointmentLetter(applicationId: string) {
-  const { data, error } = await supabase
+  const client = await getPreferredCandidateClient();
+  const { data, error } = await client
     .from('rms_appointment_letters' as never)
     .select('*')
     .eq('application_id', applicationId)
@@ -2957,16 +2884,16 @@ export async function checkDuplicateAadhaar(aadhaar: string, userId: string): Pr
 }
 
 export async function getMyPayments(candidateId: string) {
+  const client = await getPreferredCandidateClient();
   // Get all active application IDs for this candidate first
-  const { data: apps } = await supabase
+  const { data: apps } = await client
     .from('rms_applications' as never)
     .select('id')
-    .eq('candidate_id', candidateId)
-    .or('is_trashed.is.null,is_trashed.eq.false');
+    .eq('candidate_id', candidateId);
   const appIds = (apps ?? []).map((a: { id: string }) => a.id);
   if (appIds.length === 0) return { data: [], error: null };
 
-  const { data, error } = await supabase
+  const { data, error } = await client
     .from('rms_payments' as never)
     .select(`*, receipt:rms_payment_receipts(*), application:rms_applications(id, application_number, job_posting:rms_job_postings(title))`)
     .in('application_id', appIds)
@@ -2994,14 +2921,15 @@ export async function getMyInterviewBookings(candidateId: string) {
 }
 
 export async function getMyAllAppointmentLetters(candidateId: string) {
-  const { data: apps } = await supabase
+  const client = await getPreferredCandidateClient();
+  const { data: apps } = await client
     .from('rms_applications' as never)
     .select('id')
     .eq('candidate_id', candidateId);
   const appIds = (apps ?? []).map((a: { id: string }) => a.id);
   if (appIds.length === 0) return { data: [], error: null };
 
-  const { data, error } = await supabase
+  const { data, error } = await client
     .from('rms_appointment_letters' as never)
     .select(`*, application:rms_applications(id, application_number, job_posting:rms_job_postings(title))`)
     .in('application_id', appIds)
