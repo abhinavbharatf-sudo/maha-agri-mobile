@@ -959,13 +959,38 @@ Deno.serve(async (req: Request) => {
       console.log(`[verifyOtp] Existing user lookup result: existingUserId=${existingUserId}`);
 
       const isNewUser = !existingUserId;
+      const defaultSyntheticEmail = `${raw10Digit}@maha-agri.test`;
+      const isSyntheticAuthEmail = (emailVal?: string | null) => {
+        const lower = String(emailVal || '').trim().toLowerCase();
+        return lower.endsWith('@maha-agri.test') || lower.endsWith('@maha-agri-test.internal');
+      };
+      let loginEmail: string | null = defaultSyntheticEmail;
 
       if (existingUserId) {
-        const { data: updateData, error: updateError } = await supabase.auth.admin.updateUserById(existingUserId, {
+        const { data: existingAuthData } = await supabase.auth.admin.getUserById(existingUserId);
+        const currentAuthEmail = existingAuthData?.user?.email || null;
+        const canUseSyntheticEmail = !currentAuthEmail || isSyntheticAuthEmail(currentAuthEmail);
+        if (currentAuthEmail && !canUseSyntheticEmail) {
+          // Preserve real non-synthetic auth email (never overwrite real staff/user emails)
+          loginEmail = null;
+        } else if (currentAuthEmail && isSyntheticAuthEmail(currentAuthEmail)) {
+          loginEmail = currentAuthEmail;
+        }
+
+        const updatePayload: Record<string, unknown> = {
           phone: authPhone,
           password: newSecurePassword,
-          phone_confirm: true
-        });
+          phone_confirm: true,
+        };
+        if (canUseSyntheticEmail && loginEmail) {
+          updatePayload.email = loginEmail;
+          updatePayload.email_confirm = true;
+        }
+
+        const { data: updateData, error: updateError } = await supabase.auth.admin.updateUserById(
+          existingUserId,
+          updatePayload,
+        );
         console.log(`[verifyOtp] updateUserById() status: userId=${updateData?.user?.id || existingUserId}, error=${updateError?.message || 'none'}`);
         if (updateError) {
           return new Response(JSON.stringify({ error: updateError.message }), { status: 500, headers: corsHeaders });
@@ -973,29 +998,43 @@ Deno.serve(async (req: Request) => {
       } else {
         const { data: createData, error: createError } = await supabase.auth.admin.createUser({
           phone: authPhone,
+          email: defaultSyntheticEmail,
           password: newSecurePassword,
-          phone_confirm: true
+          phone_confirm: true,
+          email_confirm: true,
         });
         console.log(`[verifyOtp] createUser() status: userId=${createData?.user?.id || 'none'}, error=${createError?.message || 'none'}`);
         if (createError) {
           // If user already exists in auth.users, find and update them safely
           if (createError.message?.toLowerCase().includes('already') || (createError as any).status === 422) {
             let fallbackUserId: string | null = null;
+            let fallbackEmail: string | null = null;
             let p = 1;
             while (true) {
               const { data: uData } = await supabase.auth.admin.listUsers({ page: p, perPage: 1000 });
               if (!uData || !uData.users || uData.users.length === 0) break;
               const u = uData.users.find(usr => (usr.phone || '').replace(/\D/g, '').slice(-10) === raw10Digit);
-              if (u) { fallbackUserId = u.id; break; }
+              if (u) {
+                fallbackUserId = u.id;
+                fallbackEmail = u.email || null;
+                break;
+              }
               p++;
             }
             if (fallbackUserId) {
               existingUserId = fallbackUserId;
-              await supabase.auth.admin.updateUserById(fallbackUserId, {
+              const canUseFallbackSynthetic = !fallbackEmail || isSyntheticAuthEmail(fallbackEmail);
+              loginEmail = canUseFallbackSynthetic ? (fallbackEmail || defaultSyntheticEmail) : null;
+              const fbPayload: Record<string, unknown> = {
                 phone: authPhone,
                 password: newSecurePassword,
                 phone_confirm: true,
-              });
+              };
+              if (canUseFallbackSynthetic && loginEmail) {
+                fbPayload.email = loginEmail;
+                fbPayload.email_confirm = true;
+              }
+              await supabase.auth.admin.updateUserById(fallbackUserId, fbPayload);
             } else {
               return new Response(JSON.stringify({ error: createError.message }), { status: 500, headers: corsHeaders });
             }
@@ -1056,6 +1095,7 @@ Deno.serve(async (req: Request) => {
       return new Response(JSON.stringify({
         success: true,
         password: newSecurePassword,
+        loginEmail,
         isNewUser,
         leadId: resolvedLeadId,
         internalCandidateId: resolvedCandidateId

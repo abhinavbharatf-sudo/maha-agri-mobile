@@ -126,7 +126,7 @@ export function CandidateAuthProvider({ children }: { children: ReactNode }) {
         sessPhone &&
         sessPhone.length === 10 &&
         sess.user.phone_confirmed_at &&
-        (!sess.user.email || sess.user.email.endsWith('@maha-agri.test'))
+        (!sess.user.email || sess.user.email.endsWith('@maha-agri.test') || sess.user.email.endsWith('@maha-agri-test.internal'))
       );
 
       if (!isCandidatePhoneSession) {
@@ -257,13 +257,28 @@ export function CandidateAuthProvider({ children }: { children: ReactNode }) {
 
     console.log(`[${new Date().toISOString()}] 1. OTP Verified`);
       
-    // 2. Establish isolated Supabase Candidate Session using the cryptographically secure password
-    const { data, error } = await candidateSupabase.auth.signInWithPassword({ 
-      phone, 
-      password: verifyRes.password 
-    });
+    // 2. Establish isolated Supabase Candidate Session using verified synthetic login email (bypasses disabled Phone provider)
+    // while strictly preserving phone_confirmed_at and falling back to phone auth when loginEmail is omitted.
+    let authResult = verifyRes.loginEmail
+      ? await candidateSupabase.auth.signInWithPassword({
+          email: verifyRes.loginEmail,
+          password: verifyRes.password,
+        })
+      : await candidateSupabase.auth.signInWithPassword({
+          phone,
+          password: verifyRes.password,
+        });
 
-    console.log(`[verifyOtp] signInWithPassword() response: Data=${JSON.stringify(data)}, Error=${error ? JSON.stringify(error) : 'null'}`);
+    if (authResult.error && verifyRes.loginEmail) {
+      authResult = await candidateSupabase.auth.signInWithPassword({
+        phone,
+        password: verifyRes.password,
+      });
+    }
+
+    const { data, error } = authResult;
+
+    console.log(`[verifyOtp] signInWithPassword() completed. Session=${Boolean(data?.session)}, Error=${error ? error.message : 'null'}`);
 
     if (error) {
        return { error: error.message, isNewUser: false };

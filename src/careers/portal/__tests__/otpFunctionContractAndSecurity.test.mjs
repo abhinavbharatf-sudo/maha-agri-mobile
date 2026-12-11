@@ -49,3 +49,16 @@ test('AppointmentLetters client enforces server challengeId, OTP expiry check, a
   assert.ok(!aptLettersSrc.includes('sessionStorage'));
   assert.ok(libApiSrc.includes('p_challenge_id: challengeId || null'));
 });
+
+test('Edge Function verifyOtp issues synthetic @maha-agri.test loginEmail safely without overwriting non-synthetic emails', () => {
+  assert.ok(edgeSrc.includes('defaultSyntheticEmail'));
+  assert.ok(edgeSrc.includes('isSyntheticAuthEmail'));
+  assert.ok(edgeSrc.includes('canUseSyntheticEmail'));
+  assert.ok(edgeSrc.includes('email_confirm: true'));
+  assert.ok(edgeSrc.includes('phone_confirm: true'));
+  assert.ok(edgeSrc.includes('loginEmail,'));
+
+  const authCtxSrc = readRel('src/careers/lib/CandidateAuthContext.tsx');
+  assert.ok(authCtxSrc.includes('verifyRes.loginEmail'));
+  assert.ok(authCtxSrc.includes("sess.user.email.endsWith('@maha-agri.test')"));
+});

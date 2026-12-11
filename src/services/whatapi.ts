@@ -342,7 +342,7 @@ export async function sendOTP(
 export async function verifyCustomOtp(
   phone: string,
   token: string,
-): Promise<{ success: boolean; password?: string; error?: string; isNewUser?: boolean; leadId?: string | null; internalCandidateId?: string | null }> {
+): Promise<{ success: boolean; password?: string; loginEmail?: string | null; error?: string; isNewUser?: boolean; leadId?: string | null; internalCandidateId?: string | null }> {
   try {
     if (!phone?.trim()) return { success: false, error: 'Phone number is required.' };
     if (!token?.trim()) return { success: false, error: 'OTP code is required.' };
@@ -356,6 +356,7 @@ export async function verifyCustomOtp(
     return {
       success: true,
       password: data.password as string | undefined,
+      loginEmail: (data.loginEmail as string | null | undefined) ?? null,
       isNewUser: data.isNewUser as boolean | undefined,
       leadId: (data.leadId as string | null | undefined) ?? null,
       internalCandidateId: (data.internalCandidateId as string | null | undefined) ?? null,
