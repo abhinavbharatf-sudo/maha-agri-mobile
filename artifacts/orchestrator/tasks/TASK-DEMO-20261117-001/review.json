@@ -1,8 +1,0 @@
-{
-  "passed": true,
-  "violations": [],
-  "findings": [
-    "Code Quality Notice: Explicit \"any\" type usage detected. Prefer strict TypeScript interface."
-  ],
-  "summary": "Independent code review PASSED. Inspected 255 file(s) across 3237 diff lines."
-}
