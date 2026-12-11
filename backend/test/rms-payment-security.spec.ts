@@ -52,6 +52,7 @@ describe('RMS Payment API Security & Contract Suite', () => {
   let letterUpdates: any[];
 
   beforeEach(() => {
+    process.env.PAYMENT_GATEWAY_PROVIDER = 'RAZORPAY';
     process.env.SUPABASE_JWT_SECRET = JWT_SECRET;
     process.env.RAZORPAY_KEY_ID = RZP_KEY_ID;
     process.env.RAZORPAY_KEY_SECRET = RZP_KEY_SECRET;

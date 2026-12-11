@@ -23,6 +23,7 @@ describe('RmsPaymentService — Careers Online Payment Workflow', () => {
   let rmsPaymentService: RmsPaymentService;
 
   beforeEach(() => {
+    process.env.PAYMENT_GATEWAY_PROVIDER = 'RAZORPAY';
     process.env.RAZORPAY_KEY_ID = 'rzp_test_mock_key';
     process.env.RAZORPAY_KEY_SECRET = TEST_SECRET;
     process.env.RAZORPAY_WEBHOOK_SECRET = TEST_SECRET;
