@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Award, Download, Calendar, Briefcase, ExternalLink, CheckCircle2,
@@ -9,11 +10,14 @@ import { useCandidateAuth } from '../lib/CandidateAuthContext';
 import {
   getMyAllAppointmentLetters,
   signProvisionalAppointmentLetter,
-  initiateApplicationPayment
+  getCandidatePaymentAuthHeaders,
 } from '../lib/api';
-import { sendDirectOtp } from '../../services/whatsappService';
+import { buildCashfreeReturnUrl, clearCashfreeReturnQueryParams, executeRmsOrderCheckout, extractCashfreeReturnParams, verifyRmsPaymentOrder } from '../lib/cashfreeCheckout';
+import { supabase, candidateSupabase } from '../../lib/supabase/client';
 import type { RmsAppointmentLetter, RmsApplicationWithDetails } from '../lib/types';
 import PrintableAppointmentLetterModal from '../components/PrintableAppointmentLetterModal';
+
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:4000';
 
 type LetterWithRelations = RmsAppointmentLetter & {
   application?: RmsApplicationWithDetails;
@@ -27,6 +31,8 @@ export default function AppointmentLetters() {
   // Digital Signature Modal State
   const [signingLetter, setSigningLetter] = useState<LetterWithRelations | null>(null);
   const [legalName, setLegalName] = useState('');
+  const [challengeId, setChallengeId] = useState<string | null>(null);
+  const [otpExpiresAt, setOtpExpiresAt] = useState<string | null>(null);
   const [otpCode, setOtpCode] = useState('');
   const [otpSent, setOtpSent] = useState(false);
   const [sendingOtp, setSendingOtp] = useState(false);
@@ -38,9 +44,9 @@ export default function AppointmentLetters() {
   const [isDrawing, setIsDrawing] = useState(false);
   const [hasDrawn, setHasDrawn] = useState(false);
 
-  // Payment Modal State
-  const [payingLetter, setPayingLetter] = useState<LetterWithRelations | null>(null);
+  // Payment State
   const [paying, setPaying] = useState(false);
+  const [actionMessage, setActionMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
 
   // Document Preview Modal State (Correction 5)
   const [previewLetter, setPreviewLetter] = useState<LetterWithRelations | null>(null);
@@ -48,6 +54,54 @@ export default function AppointmentLetters() {
   useEffect(() => {
     if (!profile) return;
     loadLetters();
+  }, [profile]);
+
+  useEffect(() => {
+    if (!profile) return;
+    const returnParams = extractCashfreeReturnParams();
+    if (!returnParams) return;
+
+    let cancelled = false;
+    (async () => {
+      setPaying(true);
+      try {
+        const res = await verifyRmsPaymentOrder(API_BASE_URL, {
+          applicationId: returnParams.applicationId,
+          candidateId: profile.id,
+          orderId: returnParams.orderId,
+          paymentType: 'onboarding_fee',
+        });
+        if (cancelled) return;
+        if (res.success) {
+          setActionMessage({
+            type: 'success',
+            text: `Onboarding fee payment successfully verified via Cashfree! Ref: ${res.paymentId || returnParams.orderId}. Training allocation can now proceed.`,
+          });
+          await loadLetters();
+        } else {
+          setActionMessage({
+            type: 'error',
+            text: res.message || 'Cashfree onboarding payment verification did not complete. Please retry.',
+          });
+        }
+      } catch (err: any) {
+        if (!cancelled) {
+          setActionMessage({
+            type: 'error',
+            text: err?.message || 'Unable to verify returned Cashfree onboarding payment.',
+          });
+        }
+      } finally {
+        if (!cancelled) {
+          setPaying(false);
+          clearCashfreeReturnQueryParams();
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [profile]);
 
   const loadLetters = async () => {
@@ -111,20 +165,42 @@ export default function AppointmentLetters() {
       setSignError('Registered mobile number not found.');
       return;
     }
+    if (!signingLetter?.id) {
+      setSignError('Appointment letter context not found.');
+      return;
+    }
     setSendingOtp(true);
     setSignError(null);
     try {
-      const generatedOtp = Math.floor(100000 + Math.random() * 900000).toString();
-      sessionStorage.setItem('maha_sign_otp', generatedOtp);
-      const res = await sendDirectOtp(profile.mobile, generatedOtp);
-      if (res.success || res.sent) {
+      const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+      const client = candidateSession ? candidateSupabase : supabase;
+      const { data, error: invokeErr } = await client.functions.invoke('whatsapp', {
+        body: {
+          action: 'issueLetterSigningOtp',
+          letter_id: signingLetter.id,
+          channel: 'whatsapp',
+        },
+      });
+      if (invokeErr) {
+        setSignError(invokeErr.message || 'Failed to send WhatsApp OTP. Please try again.');
+        return;
+      }
+      const payload = data as {
+        success?: boolean;
+        challenge_id?: string;
+        expires_at?: string;
+        error?: string;
+      } | null;
+      if (payload?.success && payload.challenge_id) {
+        setChallengeId(payload.challenge_id);
+        setOtpExpiresAt(payload.expires_at ?? null);
+        setOtpCode('');
         setOtpSent(true);
       } else {
-        // Fallback for simulation in developer test sessions
-        setOtpSent(true);
+        setSignError(payload?.error || 'Failed to send WhatsApp OTP. Please try again.');
       }
     } catch (err: any) {
-      setOtpSent(true);
+      setSignError(err?.message || 'Failed to send WhatsApp OTP. Please try again.');
     } finally {
       setSendingOtp(false);
     }
@@ -140,6 +216,14 @@ export default function AppointmentLetters() {
       setSignError('Please draw your digital signature on the canvas.');
       return;
     }
+    if (!challengeId) {
+      setSignError('OTP challenge not found. Please request a new OTP first.');
+      return;
+    }
+    if (otpExpiresAt && new Date(otpExpiresAt).getTime() <= Date.now()) {
+      setSignError('Your OTP challenge has expired. Please click Resend OTP to request a fresh code.');
+      return;
+    }
     if (!otpCode.trim()) {
       setSignError('Please enter the 6-digit WhatsApp OTP.');
       return;
@@ -153,7 +237,8 @@ export default function AppointmentLetters() {
         signingLetter.id,
         legalName.trim(),
         signatureData,
-        otpCode.trim()
+        otpCode.trim(),
+        challengeId
       );
 
       if (res.error) {
@@ -162,6 +247,10 @@ export default function AppointmentLetters() {
       }
 
       setSigningLetter(null);
+      setChallengeId(null);
+      setOtpExpiresAt(null);
+      setOtpCode('');
+      setOtpSent(false);
       await loadLetters();
     } catch (err: any) {
       setSignError(err?.message || 'Failed to submit digital signature.');
@@ -171,15 +260,70 @@ export default function AppointmentLetters() {
   };
 
   const handlePayOnboardingFee = async (letter: LetterWithRelations) => {
+    if (!profile) return;
     setPaying(true);
+    setActionMessage(null);
+
     try {
-      const res = await initiateApplicationPayment(letter.application_id, 'onboarding_fee');
-      if (res.data) {
-        alert('Onboarding fee payment gateway simulated: status updated.');
-        await loadLetters();
+      const authHeaders = await getCandidatePaymentAuthHeaders();
+      if (!authHeaders.Authorization) {
+        throw new Error('Authentication session expired. Please sign in again before initiating payment.');
       }
+
+      const res = await fetch(`${API_BASE_URL}/api/v1/integration/rms/payment/orders`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          applicationId: letter.application_id,
+          candidateId: profile.id,
+          customerName: profile.full_name || '',
+          customerPhone: profile.mobile || '',
+          customerEmail: profile.email || '',
+          paymentType: 'onboarding_fee',
+          returnUrl: buildCashfreeReturnUrl('/candidate/letters', letter.application_id, 'onboarding_fee'),
+        }),
+      });
+
+      const orderData = await res.json().catch(() => ({}));
+
+      if (!res.ok || !orderData.orderId) {
+        throw new Error(orderData.message || 'Failed to create Cashfree payment order. Backend service may be unreachable.');
+      }
+
+      const outcome = await executeRmsOrderCheckout({
+        apiBaseUrl: API_BASE_URL,
+        orderData,
+        applicationId: letter.application_id,
+        candidateId: profile.id,
+        paymentType: 'onboarding_fee',
+        description: `Onboarding Fee - ${letter.application?.job_posting?.title || 'Recruitment'}`,
+        prefill: {
+          name: profile.full_name || '',
+          contact: profile.mobile || '',
+          email: profile.email || '',
+        },
+        themeColor: '#047857',
+      });
+
+      if (outcome.status === 'redirecting') return;
+      if (outcome.status === 'dismissed') {
+        setActionMessage({
+          type: 'info',
+          text: outcome.message || 'Payment checkout dismissed. Your onboarding fee obligation remains active.',
+        });
+        return;
+      }
+
+      setActionMessage({
+        type: 'success',
+        text: `Onboarding fee payment successfully verified via Cashfree! Ref: ${outcome.paymentId || outcome.orderId}. Training allocation can now proceed.`,
+      });
+      await loadLetters();
     } catch (err: any) {
-      alert(`Payment error: ${err.message}`);
+      setActionMessage({
+        type: 'error',
+        text: err.message || 'An unexpected error occurred while launching payment.',
+      });
     } finally {
       setPaying(false);
     }
@@ -191,19 +335,61 @@ export default function AppointmentLetters() {
 
   if (letters.length === 0) {
     return (
-      <div className="bg-white rounded-2xl border border-primary-100 p-12 text-center">
-        <Award className="w-12 h-12 text-primary-200 mx-auto mb-3" />
-        <p className="font-bold text-primary-600 text-lg mb-2">No Appointment Letters</p>
-        <p className="text-primary-500 text-sm">Your appointment letters will appear here once issued by HR.</p>
+      <div className="bg-white rounded-3xl border border-slate-200 p-8 sm:p-12 text-center max-w-2xl mx-auto space-y-4 shadow-xs">
+        <div className="w-14 h-14 rounded-2xl bg-amber-50 text-amber-700 flex items-center justify-center mx-auto border border-amber-200">
+          <Award className="w-8 h-8" />
+        </div>
+        <div className="space-y-1.5">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 bg-amber-100 px-3 py-1 rounded-full">
+            Sequential Workflow Notice
+          </span>
+          <h3 className="font-black text-slate-900 text-lg pt-2">No Appointment Letters Issued Yet</h3>
+          <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
+            Under MAHA-AGRI recruitment regulations, <strong>Provisional Call Letters (Stage 6)</strong> are issued only after passing your Interview and receiving HR Document Verification approval. <strong>Final Joining Letters (Stage 9)</strong> are issued upon completion of Training & Induction.
+          </p>
+        </div>
+        <div className="pt-2">
+          <Link
+            to="/candidate/dashboard"
+            className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-white text-xs font-bold transition-all shadow-xs"
+          >
+            Check Recruitment Journey Status
+          </Link>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-6 max-w-5xl mx-auto font-sans text-slate-900 pb-12">
+      {actionMessage && (
+        <div
+          className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+            actionMessage.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : actionMessage.type === 'error'
+              ? 'bg-red-50 border-red-200 text-red-700'
+              : 'bg-blue-50 border-blue-200 text-blue-800'
+          }`}
+        >
+          <span>{actionMessage.text}</span>
+          <button type="button" onClick={() => setActionMessage(null)} className="p-0.5 opacity-70 hover:opacity-100">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+      {/* Back to Dashboard */}
+      <div className="flex items-center justify-between">
+        <Link
+          to="/candidate/dashboard"
+          className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 hover:text-slate-800 transition-colors"
+        >
+          ← Back to Dashboard
+        </Link>
+      </div>
       <div className="flex items-center gap-2 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800">
         <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
-        <p><strong>{letters.length}</strong> Appointment Letter(s) available. Review terms, digitally sign, and complete onboarding fee payment.</p>
+        <p><strong>{letters.length}</strong> {letters.length === 1 ? 'Appointment Letter' : 'Appointment Letters'} available. Review terms, digitally sign, and complete onboarding fee payment.</p>
       </div>
 
       <div className="space-y-3">
@@ -213,6 +399,8 @@ export default function AppointmentLetters() {
           const isExpired = letter.signature_status === 'expired';
           const isPaymentPending = isSigned && letter.onboarding_payment_status === 'pending';
           const isPaymentCompleted = letter.onboarding_payment_status === 'completed';
+          const isPaymentWaived = letter.onboarding_payment_status === 'waived';
+          const isPaymentNotApplicable = letter.onboarding_payment_status === 'not_applicable';
 
           return (
             <motion.div key={letter.id}
@@ -232,13 +420,28 @@ export default function AppointmentLetters() {
                     <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider ${
                       isProvisional ? 'bg-indigo-50 text-indigo-700 border border-indigo-200' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                     }`}>
-                      {letter.letter_type} Letter
+                      {isProvisional ? 'Provisional Call Letter' : 'Final Joining Letter'}
                     </span>
                     <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
                       isSigned ? 'bg-green-100 text-green-800' : isExpired ? 'bg-red-100 text-red-800' : 'bg-amber-100 text-amber-800'
                     }`}>
                       {isSigned ? 'Digitally Signed' : isExpired ? 'Expired' : 'Awaiting Digital Signature'}
                     </span>
+                    {isProvisional && (
+                      <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                        isPaymentCompleted ? 'bg-emerald-100 text-emerald-800' :
+                        isPaymentWaived ? 'bg-purple-100 text-purple-800' :
+                        isPaymentNotApplicable ? 'bg-slate-100 text-slate-700' :
+                        isPaymentPending ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600'
+                      }`}>
+                        Onboarding Fee: {
+                          isPaymentCompleted ? 'Paid' :
+                          isPaymentWaived ? 'Fee Waived' :
+                          isPaymentNotApplicable ? 'Not Applicable' :
+                          isPaymentPending ? 'Payment Required' : 'Not Set'
+                        }
+                      </span>
+                    )}
                   </div>
 
                   <p className="font-mono text-xs text-primary-500 mb-2">{letter.letter_number}</p>
@@ -271,7 +474,11 @@ export default function AppointmentLetters() {
                       <button
                         onClick={() => {
                           setSigningLetter(letter);
-                          setLegalName(profile.full_name || '');
+                          setLegalName(profile?.full_name || '');
+                          setChallengeId(null);
+                          setOtpCode('');
+                          setOtpSent(false);
+                          setSignError(null);
                         }}
                         className="px-3.5 py-1.5 bg-amber-700 text-white font-bold rounded-lg hover:bg-amber-800 text-xs flex items-center gap-1 shrink-0"
                       >
@@ -313,6 +520,30 @@ export default function AppointmentLetters() {
                       >
                         Pay Onboarding Fee
                       </button>
+                    </div>
+                  )}
+
+                  {/* Fee Waived by Administrative Authorization */}
+                  {isPaymentWaived && (
+                    <div className="mt-3 p-3 bg-purple-50 rounded-xl border border-purple-200 text-xs text-purple-900 flex items-center justify-between">
+                      <div className="flex items-center gap-1.5 font-bold">
+                        <ShieldCheck className="w-4 h-4 text-purple-700" /> Onboarding Fee Waived by Administrative Authorization
+                      </div>
+                      <span className="text-xs font-bold text-purple-800 bg-purple-100 px-2 py-0.5 rounded-full">
+                        Fee Waived
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Fee Not Applicable */}
+                  {isPaymentNotApplicable && (
+                    <div className="mt-3 p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs text-slate-800 flex items-center justify-between">
+                      <div className="flex items-center gap-1.5 font-bold">
+                        <ShieldCheck className="w-4 h-4 text-slate-600" /> Onboarding Fee Not Applicable for this Position
+                      </div>
+                      <span className="text-xs font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded-full">
+                        Not Applicable
+                      </span>
                     </div>
                   )}
 
@@ -459,7 +690,12 @@ export default function AppointmentLetters() {
                     {sendingOtp ? 'Sending...' : otpSent ? 'Resend OTP' : 'Send WhatsApp OTP'}
                   </button>
                 </div>
-                {otpSent && <p className="text-[10px] text-emerald-700 font-semibold">&bull; OTP dispatched to your registered WhatsApp.</p>}
+                {otpSent && (
+                  <p className="text-[10px] text-emerald-700 font-semibold">
+                    &bull; OTP dispatched to your registered WhatsApp
+                    {otpExpiresAt ? ` (valid until ${new Date(otpExpiresAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })})` : ''}.
+                  </p>
+                )}
               </div>
 
               <div className="flex justify-end gap-2 pt-3 border-t border-primary-100">
@@ -473,7 +709,7 @@ export default function AppointmentLetters() {
                 <button
                   type="button"
                   onClick={handleConfirmSignature}
-                  disabled={submittingSign || !hasDrawn || !legalName.trim() || !otpCode.trim()}
+                  disabled={submittingSign || !hasDrawn || !legalName.trim() || !challengeId || !otpCode.trim()}
                   className="px-5 py-2 bg-primary-900 text-white text-xs font-bold rounded-xl hover:bg-primary-800 disabled:opacity-50 flex items-center gap-1.5"
                 >
                   {submittingSign ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Lock className="w-3.5 h-3.5" />}

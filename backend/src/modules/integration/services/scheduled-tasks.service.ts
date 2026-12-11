@@ -34,6 +34,31 @@ export class ScheduledTasksService implements OnModuleInit {
     jobConfigs.forEach(cfg => {
       this.schedulerAdapter.scheduleJob(cfg, async () => {
         this.logger.log(`Executing Cron Task [${cfg.jobId}]: ${cfg.jobName}`);
+        if (
+          cfg.jobId === 'JOB_REMINDER_NOTIFICATIONS' ||
+          cfg.jobId === 'JOB_FAILED_NOTIFICATION_RETRY' ||
+          cfg.jobId === 'JOB_PENDING_WORKFLOW_ESCALATIONS'
+        ) {
+          const supaUrl = process.env.SUPABASE_URL?.trim();
+          const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+          if (supaUrl && serviceKey) {
+            try {
+              const res = await fetch(`${supaUrl}/functions/v1/whatsapp`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${serviceKey}`,
+                  apikey: serviceKey,
+                },
+                body: JSON.stringify({ action: 'processNotificationQueue', batchSize: 50 }),
+              });
+              const data = await res.json().catch(() => ({}));
+              return `Job ${cfg.jobId} executed Edge Function queue: ${JSON.stringify(data)}`;
+            } catch (err: any) {
+              this.logger.warn(`Cron task ${cfg.jobId} Edge call skipped/failed: ${err.message}`);
+            }
+          }
+        }
         return `Job ${cfg.jobId} executed successfully at ${new Date().toISOString()}`;
       });
     });

@@ -4,10 +4,35 @@
 
 import { supabase, candidateSupabase } from '../../lib/supabase/client';
 import env from '../../lib/config/env';
-import { sendInterviewConfirmedTemplate } from '../../services/whatsappService';
+import {
+  dispatchEntityNotifications,
+  sendInterviewInvitationAction,
+} from '../../services/whatsappService';
+import type { Notification } from '../../lib/types/database';
 import { syncProfileToLead } from '../../crm/lib/api';
 import { isDummyOtpMode } from './dummyOtp';
 import { broadcastJobUpdate } from './jobEvents';
+import {
+  buildDuplicateSlugBase,
+  executeWithUniqueSlugRetry,
+  slugifySlugSegment,
+} from './jobSlug';
+import { isInterviewBookingUnlockedForApplication } from './recruitmentLifecycle';
+
+async function getPreferredCandidateClient() {
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  return candidateSession ? candidateSupabase : supabase;
+}
+
+export async function getCandidatePaymentAuthHeaders(): Promise<Record<string, string>> {
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const staffSession = candidateSession ? null : (await supabase.auth.getSession()).data.session;
+  const accessToken = candidateSession?.access_token || staffSession?.access_token;
+  return {
+    'Content-Type': 'application/json',
+    ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+  };
+}
 import type {
   RmsCandidateProfile,
   RmsCampaign,
@@ -46,17 +71,57 @@ import type {
   StaffUser,
   StaffDirectoryFilter,
   InterviewerAuditEntry,
+  PositionInterviewStatus,
+  PositionInterviewHistoryEntry,
+  VacancyAllocationsConfig,
+  InterviewWorkflowMode,
+  RecruitmentModeSwitchReasonCode,
+  RmsJobRecruitmentModeAudit,
+  RmsApplicationScreeningLog,
+  RmsInterviewInvitation,
 } from './types';
+import {
+  getRecruitmentModeSwitchReasonLabel,
+  isValidRecruitmentModeSwitchReasonCode,
+} from './constants';
+import {
+  getCurrentISTDateAndMinutes,
+  isSlotExpiredIST,
+  isSlotPastGracePeriod,
+  resolveConfiguredInterviewDuration,
+} from './interviewLifecycle';
+import {
+  filterEligibleInterviewSlotsForApplication,
+  getEarliestEligibleInterviewDateIST,
+  toISTCalendarDateString,
+  validateApplicationSlotBookingRules,
+  type AuthoritativeApplicationRecord,
+  type AuthoritativeSlotRecord,
+  type BookingActorContext,
+} from './interviewBookingEligibility';
 
 // ===== Candidate Profile =====
 export async function getCandidateProfile(userId: string) {
   if (!userId) return { data: null, error: null };
 
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+
   // Local Dummy Mode: Safe simulation in developer session without invalid UUID queries
   if (userId.startsWith('dummy-')) {
+    const clean = userId.replace('dummy-candidate-', '').slice(-10);
+    if (clean.length === 10) {
+      try {
+        const { data: prof } = await client
+          .from('rms_candidate_profiles' as never)
+          .select('*')
+          .eq('mobile', clean)
+          .maybeSingle();
+        if (prof) return { data: prof as RmsCandidateProfile, error: null };
+      } catch {}
+    }
     if (typeof window !== 'undefined') {
       try {
-        const clean = userId.replace('dummy-candidate-', '').slice(-10);
         const raw = sessionStorage.getItem(`maha_dummy_profile_${clean}`) || localStorage.getItem(`maha_dummy_profile_${clean}`);
         if (raw) return { data: JSON.parse(raw) as RmsCandidateProfile, error: null };
       } catch {}
@@ -64,8 +129,6 @@ export async function getCandidateProfile(userId: string) {
     return { data: null, error: null };
   }
 
-  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
-  const client = candidateSession ? candidateSupabase : supabase;
   const { data, error } = await client
     .from('rms_candidate_profiles' as never)
     .select('*')
@@ -227,6 +290,7 @@ export async function upsertCandidateProfile(profile: Partial<RmsCandidateProfil
     }
 
     // Non-blocking sync to linked CRM lead record with explicit reporting
+    if (data) {
     syncProfileToLead(data as RmsCandidateProfile)
       .then(syncRes => {
         if (!syncRes.success) {
@@ -238,6 +302,7 @@ export async function upsertCandidateProfile(profile: Partial<RmsCandidateProfil
       .catch(syncErr => {
         console.error('[upsertCandidateProfile] CRM Lead Sync unexpected exception:', syncErr);
       });
+  }
   }
 
   return { data: data as RmsCandidateProfile | null, error: null };
@@ -273,7 +338,7 @@ export async function getCampaign(id: string) {
 
 export async function upsertCampaign(campaign: Partial<RmsCampaign>) {
   const { data, error } = await supabase
-    .from('rms_campaigns' as never)
+    .from('rms_campaigns')
     .upsert(campaign)
     .select()
     .single();
@@ -285,6 +350,11 @@ function hydrateJob(job: any): RmsJobPosting {
   if (!job) return job;
   return {
     ...job,
+    auto_calculate_vacancies: job.auto_calculate_vacancies !== undefined && job.auto_calculate_vacancies !== null
+      ? Boolean(job.auto_calculate_vacancies)
+      : (job.vacancy_allocations?.auto_calculate_vacancies !== undefined
+          ? Boolean(job.vacancy_allocations.auto_calculate_vacancies)
+          : false),
     vacancy_level: job.vacancy_level || job.vacancy_allocations?.vacancy_level || 'taluka',
     experience_details: job.experience_details || job.vacancy_allocations?.experience_details || '',
     jd_pdf_enabled: job.jd_pdf_enabled !== undefined && job.jd_pdf_enabled !== null
@@ -303,11 +373,46 @@ function hydrateJob(job: any): RmsJobPosting {
   };
 }
 
+export function isNetworkFetchErrorMessage(message?: string | null): boolean {
+  if (!message) return false;
+  return /failed to fetch|networkerror|load failed|network request failed/i.test(message);
+}
+
+export function formatApiNetworkError(message: string | null | undefined, fallback: string): string {
+  if (!message) return fallback;
+  if (isNetworkFetchErrorMessage(message)) {
+    return `${fallback}: Unable to reach the server (Failed to fetch). Please verify internet connectivity and active login session, then try again.`;
+  }
+  return message;
+}
+
+async function withTransientFetchRetry<T extends { data?: unknown; error?: { message?: string } | null }>(
+  operation: () => PromiseLike<T>,
+): Promise<T> {
+  try {
+    const first = await operation();
+    if (first?.error && isNetworkFetchErrorMessage(first.error.message)) {
+      await new Promise(resolve => setTimeout(resolve, 250));
+      return await operation();
+    }
+    return first;
+  } catch (thrown: unknown) {
+    const msg = thrown instanceof Error ? thrown.message : String(thrown);
+    if (isNetworkFetchErrorMessage(msg)) {
+      await new Promise(resolve => setTimeout(resolve, 250));
+      return await operation();
+    }
+    throw thrown;
+  }
+}
+
 export function sanitizePublicJob(job: RmsJobPosting | null): RmsJobPosting | null {
   if (!job) return null;
   const sanitized = { ...job };
-  // Confidential admin-only notes are strictly omitted from public views
+  // Confidential admin-only notes and staff attribution IDs are strictly omitted from public views
   sanitized.internal_location = null;
+  sanitized.mode_updated_by = null;
+  sanitized.created_by = null;
   if (sanitized.vacancy_allocations?.cities) {
     sanitized.vacancy_allocations = {
       ...sanitized.vacancy_allocations,
@@ -417,10 +522,11 @@ export async function duplicateJob(id: string): Promise<{ data: RmsJobPosting | 
     multiple_locations_config,
     ...rest
   } = src;
+  const copyBase = buildDuplicateSlugBase(src.slug, src.title);
   const payload: any = {
     ...rest,
     title: `${src.title} (Copy)`,
-    slug: `${src.slug}-copy-${Date.now().toString(36)}`,
+    slug: copyBase,
     status: 'draft',
     is_trashed: false,
     trashed_at: null,
@@ -447,11 +553,21 @@ export async function duplicateJob(id: string): Promise<{ data: RmsJobPosting | 
     ...(location_questions !== undefined ? { location_questions } : {}),
     ...(multiple_locations_config !== undefined ? { multiple_locations_config } : {}),
   };
-  const { data: inserted, error: insErr } = await supabase
-    .from('rms_job_postings' as never)
-    .insert(payload as never)
-    .select('*')
-    .single();
+
+  const { data: inserted, error: insErr } = await executeWithUniqueSlugRetry({
+    title: payload.title,
+    department: payload.department,
+    requestedSlug: copyBase,
+    fetchTakenSlugs: fetchTakenJobSlugsFromDb,
+    executeWrite: async (resolvedSlug) => {
+      payload.slug = resolvedSlug;
+      return supabase
+        .from('rms_job_postings' as never)
+        .insert(payload as never)
+        .select('*')
+        .single();
+    },
+  });
   if (insErr) return { data: null, error: insErr.message };
   return { data: hydrateJob(inserted), error: null };
 }
@@ -665,13 +781,11 @@ export async function getJobHealth(jobId: string): Promise<{ data: JobHealthData
       avgAppsPerDay = Math.round((applications / daysSincePublished) * 10) / 10;
     }
 
-    // Fetch last applicant date (excluding trashed/archived)
+    // Fetch last applicant date
     const { data: lastApp } = await supabase
       .from('rms_applications' as never)
       .select('created_at')
       .eq('job_posting_id', jobId)
-      .or('is_trashed.is.null,is_trashed.eq.false')
-      .or('is_archived.is.null,is_archived.eq.false')
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle();
@@ -685,9 +799,7 @@ export async function getJobHealth(jobId: string): Promise<{ data: JobHealthData
       const { data: appByDay } = await supabase
         .from('rms_applications' as never)
         .select('created_at')
-        .eq('job_posting_id', jobId)
-        .or('is_trashed.is.null,is_trashed.eq.false')
-        .or('is_archived.is.null,is_archived.eq.false');
+        .eq('job_posting_id', jobId);
       if (appByDay && (appByDay as unknown[]).length > 0) {
         const dayCount: Record<string, number> = {};
         const todayStr = now.toISOString().slice(0, 10);
@@ -753,6 +865,38 @@ export async function getJob(id: string) {
   return { data: hydrateJob(data), error };
 }
 
+async function fetchTakenJobSlugsFromDb(
+  canonicalBase: string,
+  department?: string | null,
+  excludeId?: string,
+): Promise<string[]> {
+  if (!canonicalBase) return [];
+
+  const deptSlug = department ? slugifySlugSegment(department) : '';
+  const filterParts = [`slug.eq.${canonicalBase}`, `slug.like.${canonicalBase}-%`];
+  if (deptSlug && canonicalBase !== deptSlug && !canonicalBase.endsWith(`-${deptSlug}`)) {
+    const withDept = `${canonicalBase}-${deptSlug}`;
+    filterParts.push(`slug.eq.${withDept}`, `slug.like.${withDept}-%`);
+  }
+
+  let query = supabase
+    .from('rms_job_postings' as never)
+    .select('id, slug')
+    .or(filterParts.join(','));
+  if (excludeId) {
+    query = query.neq('id', excludeId);
+  }
+
+  const { data: existingRows, error: lookupError } = await query;
+  if (lookupError || !Array.isArray(existingRows)) {
+    return [];
+  }
+
+  return (existingRows as Array<{ slug?: string | null }>)
+    .map(r => r.slug || '')
+    .filter(Boolean);
+}
+
 export async function upsertJob(job: Partial<RmsJobPosting>) {
   const { data: { session } } = await supabase.auth.getSession();
   if (!session?.user) {
@@ -767,14 +911,24 @@ export async function upsertJob(job: Partial<RmsJobPosting>) {
   // Ensure vacancy_level, experience_details, jd_pdf_enabled, questionnaire, posting_level, location_questions, and multiple_locations_config
   // are stored inside vacancy_allocations JSONB and not sent as unmapped top-level columns if the remote column does not exist yet
   const { vacancy_level, experience_details, jd_pdf_enabled, questionnaire, posting_level, location_questions, multiple_locations_config, ...rest } = job;
+  const auto_calculate_vacancies = (job as any).auto_calculate_vacancies;
   const payload: any = { ...rest };
   delete payload.multiple_locations_config;
   delete payload.questionnaire;
   delete payload.posting_level;
   delete payload.location_questions;
   delete payload.vacancy_level;
+  delete payload.experience_details;
+  delete payload.jd_pdf_enabled;
+  delete payload.auto_calculate_vacancies;
+  delete payload.total_views;
+  delete payload.total_applications;
+  delete payload.conversion_rate;
+  delete payload.days_remaining;
+  delete payload.recruitment_score;
+
   payload.vacancy_allocations = {
-    ...(payload.vacancy_allocations ?? {}),
+    ...(payload.vacancy_allocations ?? job.vacancy_allocations ?? {}),
     ...(vacancy_level ? { vacancy_level } : {}),
     ...(experience_details !== undefined ? { experience_details } : {}),
     ...(jd_pdf_enabled !== undefined ? { jd_pdf_enabled } : {}),
@@ -782,19 +936,80 @@ export async function upsertJob(job: Partial<RmsJobPosting>) {
     ...(posting_level !== undefined ? { posting_level } : {}),
     ...(location_questions !== undefined ? { location_questions } : {}),
     ...(multiple_locations_config !== undefined ? { multiple_locations_config } : {}),
+    ...(auto_calculate_vacancies !== undefined ? { auto_calculate_vacancies: Boolean(auto_calculate_vacancies) } : {}),
   };
 
-  const { data, error } = await supabase
-    .from('rms_job_postings' as never)
-    .upsert(payload)
-    .select()
-    .single();
+  const executeUpsert = async (resolvedSlug: string) => {
+    if (resolvedSlug) {
+      payload.slug = resolvedSlug;
+    }
+    let result = await withTransientFetchRetry(() =>
+      supabase
+        .from('rms_job_postings' as never)
+        .upsert(payload)
+        .select()
+        .single(),
+    );
+
+    // Graceful recovery ONLY for optional JSONB metadata columns; fail closed for security-critical workflow columns (GAP-07)
+    if (result.error && result.error.message) {
+      const missingColMatch = result.error.message.match(/Could not find the '([^']+)' column of 'rms_job_postings' in the schema cache/i);
+      if (missingColMatch && missingColMatch[1]) {
+        const missingCol = missingColMatch[1];
+        if (['interview_workflow_mode', 'mode_updated_at', 'mode_updated_by'].includes(missingCol)) {
+          return {
+            data: null,
+            error: {
+              message: `Required workflow column "${missingCol}" is missing in database schema. Apply migration 20261204010000 before modifying recruitment mode.`,
+              code: 'SCHEMA_MISMATCH',
+            } as any,
+          };
+        }
+        if (payload[missingCol] !== undefined) {
+          payload.vacancy_allocations = {
+            ...(payload.vacancy_allocations ?? {}),
+            [missingCol]: payload[missingCol],
+          };
+          delete payload[missingCol];
+
+          result = await withTransientFetchRetry(() =>
+            supabase
+              .from('rms_job_postings' as never)
+              .upsert(payload)
+              .select()
+              .single(),
+          );
+        }
+      }
+    }
+
+    return result;
+  };
+
+  const { data, error } =
+    payload.title?.trim() || payload.slug?.trim()
+      ? await executeWithUniqueSlugRetry({
+          title: payload.title || '',
+          department: payload.department,
+          requestedSlug: payload.slug,
+          excludeId: payload.id,
+          fetchTakenSlugs: fetchTakenJobSlugsFromDb,
+          executeWrite: executeUpsert,
+        })
+      : await executeUpsert('');
+
+  const normalizedError = error
+    ? {
+        ...error,
+        message: formatApiNetworkError(error.message, 'Failed to save position'),
+      }
+    : null;
 
   const hydrated = hydrateJob(data);
-  if (!error && hydrated) {
+  if (!normalizedError && hydrated) {
     broadcastJobUpdate(hydrated);
   }
-  return { data: hydrated, error };
+  return { data: hydrated, error: normalizedError };
 }
 
 export async function deleteJob(id: string) {
@@ -809,6 +1024,20 @@ export async function deleteJob(id: string) {
 export async function getMyApplications(candidateId: string) {
   const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
   const client = candidateSession ? candidateSupabase : supabase;
+
+  let targetId = candidateId;
+  // If candidateId matches auth.user.id or synthetic ID, resolve to rms_candidate_profiles.id PK
+  if (candidateSession?.user?.id && (candidateId === candidateSession.user.id || candidateId.startsWith('dummy-'))) {
+    const { data: prof } = await client
+      .from('rms_candidate_profiles' as never)
+      .select('id')
+      .eq('user_id', candidateSession.user.id)
+      .maybeSingle();
+    if (prof && (prof as any).id) {
+      targetId = (prof as any).id;
+    }
+  }
+
   const { data, error } = await client
     .from('rms_applications' as never)
     .select(`
@@ -816,14 +1045,25 @@ export async function getMyApplications(candidateId: string) {
       job_posting:rms_job_postings(*),
       campaign:rms_campaigns(id, name, status)
     `)
-    .eq('candidate_id', candidateId)
-    .or('is_trashed.is.null,is_trashed.eq.false')
+    .eq('candidate_id', targetId)
     .order('created_at', { ascending: false });
-  return { data: (data ?? []) as RmsApplicationWithDetails[], error };
+  // Never leak staff attribution IDs or internal job notes to candidates
+  const sanitizedRows = ((data ?? []) as any[]).map(row => ({
+    ...row,
+    screened_by: null,
+    interview_invited_by: null,
+    final_selection_by: null,
+    assigned_hr_id: null,
+    job_posting: row.job_posting ? sanitizePublicJob(hydrateJob(row.job_posting)) : row.job_posting,
+  }));
+  return { data: sanitizedRows as RmsApplicationWithDetails[], error };
 }
 
 export async function getApplication(id: string) {
-  const { data, error } = await supabase
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+
+  const { data, error } = await client
     .from('rms_applications' as never)
     .select(`
       *,
@@ -833,6 +1073,21 @@ export async function getApplication(id: string) {
     `)
     .eq('id', id)
     .single();
+  if (candidateSession && data) {
+    const row = data as any;
+    return {
+      data: {
+        ...row,
+        screened_by: null,
+        screening_remarks: null,
+        interview_invited_by: null,
+        final_selection_by: null,
+        assigned_hr_id: null,
+        job_posting: row.job_posting ? sanitizePublicJob(hydrateJob(row.job_posting)) : row.job_posting,
+      } as RmsApplicationWithDetails,
+      error,
+    };
+  }
   return { data: data as RmsApplicationWithDetails | null, error };
 }
 
@@ -945,13 +1200,15 @@ export async function createApplication(payload: {
     ...(payload.preferred_taluka ? { preferred_taluka: payload.preferred_taluka } : {}),
   };
 
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+
   // Check for existing application to safely handle retries and drafts
-  const { data: existingApp } = await supabase
+  const { data: existingApp } = await client
     .from('rms_applications' as never)
-    .select('id, application_number, status, is_trashed')
+    .select('id, application_number, status')
     .eq('candidate_id', payload.candidate_id)
     .eq('job_posting_id', payload.job_posting_id)
-    .or('is_trashed.is.null,is_trashed.eq.false')
     .maybeSingle();
 
   if (existingApp && (existingApp as any).status !== 'draft') {
@@ -966,7 +1223,7 @@ export async function createApplication(payload: {
 
   if (existingApp && (existingApp as any).status === 'draft') {
     // Safely update existing draft in place without hitting unique constraint
-    const { data: updatedDraft, error: updateErr } = await supabase
+    const { data: updatedDraft, error: updateErr } = await client
       .from('rms_applications' as never)
       .update({
         application_data: applicationData,
@@ -1004,21 +1261,20 @@ export async function createApplication(payload: {
     insertRow.preferred_location = payload.preferred_location || payload.preferred_taluka;
   }
 
-  const { data, error } = await supabase
-    .from('rms_applications' as never)
-    .insert(insertRow)
+  const { data, error } = await client
+    .from('rms_applications')
+    .insert(insertRow as Partial<RmsApplication>)
     .select()
     .single();
 
   if (error) {
     // Handle concurrent insertion race: if duplicate key (23505) occurs, retrieve existing application
     if ((error as { code?: string })?.code === '23505') {
-      const { data: racedApp } = await supabase
-        .from('rms_applications' as never)
+      const { data: racedApp } = await client
+        .from('rms_applications')
         .select()
         .eq('candidate_id', payload.candidate_id)
         .eq('job_posting_id', payload.job_posting_id)
-        .or('is_trashed.is.null,is_trashed.eq.false')
         .maybeSingle();
 
       if (racedApp) {
@@ -1037,7 +1293,7 @@ export async function updateApplicationStatus(
   notes?: string,
 ) {
   const { data, error } = await supabase
-    .from('rms_applications' as never)
+    .from('rms_applications')
     .update({ status, last_status_change_at: new Date().toISOString() })
     .eq('id', id)
     .select()
@@ -1046,7 +1302,7 @@ export async function updateApplicationStatus(
   if (!error && data) {
     const { data: { user } } = await supabase.auth.getUser();
     await supabase
-      .from('rms_application_status_log' as never)
+      .from('rms_application_status_log')
       .insert({ 
         application_id: id, 
         to_status: status, 
@@ -1102,7 +1358,7 @@ export async function listAllApplications(filters?: { status?: ApplicationStatus
     .from('rms_applications' as never)
     .select(`
       *,
-      job_posting:rms_job_postings(id, title, slug),
+      job_posting:rms_job_postings(id, title, slug, interview_workflow_mode),
       candidate:rms_candidate_profiles(id, candidate_id, full_name, mobile, district)
     `)
     .order('created_at', { ascending: false });
@@ -1143,25 +1399,203 @@ export async function listWorkflowTemplates() {
 }
 
 // ===== Interview Slots =====
-export async function listAvailableSlots(jobPostingId: string) {
-  const { data, error } = await supabase
+export interface ListAvailableSlotsOptions {
+  dateStr?: string;
+  applicationId?: string;
+  submittedAt?: string | null;
+}
+
+const HR_ADMIN_ROLES = new Set(['hr', 'hr_manager', 'admin', 'super_admin']);
+
+async function resolveBookingActorContext(candidateMobile?: string): Promise<BookingActorContext> {
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  if (candidateSession?.user) {
+    return {
+      authUserId: candidateSession.user.id,
+      authUserPhone: candidateSession.user.phone,
+      candidateMobile,
+      isAdminOrHrStaff: false,
+    };
+  }
+
+  const staffSession = (await supabase.auth.getSession()).data.session;
+  if (staffSession?.user) {
+    const role = String(
+      (staffSession.user.app_metadata as any)?.role ||
+      (staffSession.user.user_metadata as any)?.role ||
+      '',
+    ).toLowerCase();
+    return {
+      authUserId: staffSession.user.id,
+      authUserPhone: staffSession.user.phone,
+      candidateMobile,
+      isAdminOrHrStaff: HR_ADMIN_ROLES.has(role),
+    };
+  }
+
+  return {
+    authUserId: null,
+    authUserPhone: null,
+    candidateMobile,
+    isAdminOrHrStaff: false,
+  };
+}
+
+export async function listAvailableSlots(
+  jobPostingId: string,
+  dateStrOrOptions?: string | ListAvailableSlotsOptions,
+) {
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+
+  const normalizedOpts: ListAvailableSlotsOptions =
+    typeof dateStrOrOptions === 'string'
+      ? { dateStr: dateStrOrOptions }
+      : (dateStrOrOptions ?? {});
+  const { dateStr, applicationId } = normalizedOpts;
+
+  // Resolve authoritative application submission timestamp from database when applicationId is provided
+  let authoritativeSubmittedAt: string | null = normalizedOpts.submittedAt ?? null;
+  if (applicationId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(applicationId.trim())) {
+    try {
+      const { data: appRow } = await client
+        .from('rms_applications' as never)
+        .select('id, submitted_at')
+        .eq('id', applicationId.trim())
+        .maybeSingle();
+      if (appRow && (appRow as any).submitted_at) {
+        authoritativeSubmittedAt = (appRow as any).submitted_at;
+      }
+    } catch {}
+  }
+
+  const submissionDateIST = toISTCalendarDateString(authoritativeSubmittedAt);
+  const earliestEligibleDateIST = getEarliestEligibleInterviewDateIST(authoritativeSubmittedAt);
+
+  // 1. Check if the specific position has interview booking halted or non-active
+  if (jobPostingId) {
+    try {
+      const { data: jobData } = await client
+        .from('rms_job_postings' as never)
+        .select('id, title, vacancy_allocations')
+        .eq('id', jobPostingId)
+        .maybeSingle();
+
+      if (jobData) {
+        const alloc = ((jobData as any).vacancy_allocations || {}) as VacancyAllocationsConfig;
+        const status: PositionInterviewStatus = alloc.interview_status || 'active';
+        const reason: string = alloc.interview_status_reason || '';
+        const effectiveDate: string = alloc.interview_effective_date || '';
+        const expectedResumeDate: string = alloc.interview_expected_resume_date || '';
+
+        if (status !== 'active') {
+          return {
+            data: [] as RmsInterviewSlot[],
+            isPaused: true,
+            interviewStatus: status,
+            statusReason: reason,
+            effectiveDate,
+            expectedResumeDate,
+            jobTitle: ((jobData as any).title || '') as string,
+            submissionDateIST,
+            earliestEligibleDateIST,
+            error: null,
+          };
+        }
+      }
+    } catch {}
+  }
+
+  // 2. Fetch slots specific to this job OR common pooled slots (job_posting_id is null)
+  let query = client
     .from('rms_interview_slots' as never)
     .select('*')
-    .eq('job_posting_id', jobPostingId)
-    .eq('status', 'open')
-    .gte('slot_date', new Date().toISOString().split('T')[0])
-    .order('slot_date')
-    .order('slot_time');
-  return { data: (data ?? []) as RmsInterviewSlot[], error };
+    .eq('status', 'open');
+
+  const { dateStr: todayIST } = getCurrentISTDateAndMinutes();
+  const minEligibleDateIST =
+    earliestEligibleDateIST && earliestEligibleDateIST > todayIST
+      ? earliestEligibleDateIST
+      : todayIST;
+
+  if (dateStr) {
+    query = query.eq('slot_date', dateStr);
+  } else {
+    query = query.gte('slot_date', minEligibleDateIST);
+  }
+
+  query = query.order('slot_date').order('slot_time');
+
+  if (jobPostingId) {
+    query = query.or(`job_posting_id.eq.${jobPostingId},job_posting_id.is.null`);
+  }
+
+  const { data, error } = await query;
+
+  // Strict IST Future + Application Next-Day Eligibility Validation
+  const eligibleSlots = filterEligibleInterviewSlotsForApplication(
+    (data ?? []) as RmsInterviewSlot[],
+    {
+      submittedAt: authoritativeSubmittedAt,
+      jobPostingId,
+    },
+  );
+
+  return {
+    data: eligibleSlots,
+    isPaused: false,
+    jobTitle: '',
+    submissionDateIST,
+    earliestEligibleDateIST,
+    error,
+  };
+}
+
+export async function listAvailableSlotsForApplication(
+  jobPostingId: string,
+  applicationId?: string,
+  submittedAt?: string | null,
+) {
+  return listAvailableSlots(jobPostingId, { applicationId, submittedAt });
 }
 
 export async function getMyInterviewBooking(applicationId: string) {
-  const { data, error } = await supabase
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+
+  const { data, error } = await client
     .from('rms_interview_bookings' as never)
     .select(`*, slot:rms_interview_slots(*)`)
     .eq('application_id', applicationId)
     .maybeSingle();
   return { data: data as (RmsInterviewBooking & { slot?: RmsInterviewSlot }) | null, error };
+}
+
+export async function getInterviewBookingById(bookingId: string) {
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+
+  const { data, error } = await client
+    .from('rms_interview_bookings' as never)
+    .select(`
+      *,
+      slot:rms_interview_slots(
+        *,
+        job_posting:rms_job_postings(id, title)
+      ),
+      application:rms_applications(
+        id,
+        application_number,
+        status,
+        candidate_id,
+        job_posting:rms_job_postings(id, title),
+        candidate:rms_candidate_profiles(id, full_name, mobile, email)
+      )
+    `)
+    .eq('id', bookingId)
+    .maybeSingle();
+
+  return { data: data as any, error };
 }
 
 export async function listTodayInterviews() {
@@ -1185,7 +1619,8 @@ export async function listTodayInterviews() {
 
 // ===== Documents =====
 export async function getMyDocuments(candidateId: string) {
-  const { data, error } = await supabase
+  const client = await getPreferredCandidateClient();
+  const { data, error } = await client
     .from('rms_candidate_documents' as never)
     .select(`*, application:rms_applications(id, application_number, job_posting:rms_job_postings(title))`)
     .eq('candidate_id', candidateId)
@@ -1208,51 +1643,14 @@ export async function getPendingDocumentVerifications() {
 
 // ===== Payments =====
 export async function getApplicationPayments(applicationId: string) {
-  const { data, error } = await supabase
+  const staffSession = (await supabase.auth.getSession()).data.session;
+  const client = staffSession ? supabase : await getPreferredCandidateClient();
+  const { data, error } = await client
     .from('rms_payments' as never)
     .select(`*, receipt:rms_payment_receipts(*)`)
     .eq('application_id', applicationId)
     .order('created_at', { ascending: false });
   return { data: (data ?? []) as (RmsPayment & { receipt?: RmsPaymentReceipt })[], error };
-}
-
-export async function initiateApplicationPayment(
-  applicationId: string,
-  amount: number,
-  gateway: 'razorpay' | 'cashfree' | 'manual' = 'razorpay',
-  feeLabel: string = 'Application Processing Fee',
-) {
-  // Check if an existing pending or success payment already exists for this application
-  const { data: existing } = await supabase
-    .from('rms_payments' as never)
-    .select('id, status, amount, created_at')
-    .eq('application_id', applicationId)
-    .in('status', ['pending', 'initiated', 'success'])
-    .maybeSingle();
-
-  if (existing) {
-    return { data: existing as RmsPayment, error: null };
-  }
-
-  const { data, error } = await supabase
-    .from('rms_payments' as never)
-    .insert({
-      application_id: applicationId,
-      payment_type: 'application_fee',
-      amount,
-      currency: 'INR',
-      fee_label: feeLabel,
-      gateway,
-      status: 'pending',
-    } as never)
-    .select()
-    .single();
-
-  if (error) {
-    console.error('[initiateApplicationPayment] Insert error:', error);
-    return { data: null, error: error.message };
-  }
-  return { data: data as RmsPayment, error: null };
 }
 
 export async function getTodayPayments() {
@@ -1277,7 +1675,8 @@ export async function getTodayPayments() {
 
 // ===== Training =====
 export async function getMyTraining(applicationId: string) {
-  const { data, error } = await supabase
+  const client = await getPreferredCandidateClient();
+  const { data, error } = await client
     .from('rms_training_allocations' as never)
     .select(`*, batch:rms_training_batches(*)`)
     .eq('application_id', applicationId)
@@ -1285,9 +1684,143 @@ export async function getMyTraining(applicationId: string) {
   return { data: data as (RmsTrainingAllocation & { batch?: RmsTrainingBatch }) | null, error };
 }
 
+export async function listAllTrainingBatches(options?: { status?: string; search?: string }): Promise<{ data: RmsTrainingBatch[]; error: any }> {
+  let query = supabase
+    .from('rms_training_batches')
+    .select('*')
+    .order('created_at', { ascending: false });
+
+  if (options?.status && options.status !== 'ALL') {
+    query = query.eq('status', options.status.toLowerCase() as RmsTrainingBatch['status']);
+  }
+
+  const { data, error } = await query;
+  return { data: (data ?? []) as RmsTrainingBatch[], error };
+}
+
+export async function createTrainingBatch(batch: {
+  title: string;
+  mode: 'online' | 'offline' | 'hybrid';
+  start_date?: string | null;
+  end_date?: string | null;
+  trainer_name?: string | null;
+  location_or_link?: string | null;
+  capacity?: number;
+}): Promise<{ data: RmsTrainingBatch | null; error: any }> {
+  const { data, error } = await supabase
+    .from('rms_training_batches')
+    .insert([
+      {
+        ...batch,
+        status: 'scheduled',
+        enrolled_count: 0,
+      }
+    ])
+    .select()
+    .single();
+
+  return { data: data as RmsTrainingBatch | null, error };
+}
+
+export async function updateTrainingBatch(
+  batchId: string,
+  updates: Partial<Pick<RmsTrainingBatch, 'title' | 'mode' | 'start_date' | 'end_date' | 'trainer_name' | 'location_or_link' | 'capacity' | 'status'>>
+): Promise<{ data: RmsTrainingBatch | null; error: any }> {
+  const { data, error } = await supabase
+    .from('rms_training_batches')
+    .update(updates)
+    .eq('id', batchId)
+    .select()
+    .single();
+
+  return { data: data as RmsTrainingBatch | null, error };
+}
+
+export async function getBatchAllocations(batchId: string): Promise<{ data: any[]; error: any }> {
+  const { data, error } = await supabase
+    .from('rms_training_allocations')
+    .select(`
+      *,
+      application:rms_applications(
+        id,
+        application_number,
+        status,
+        candidate:rms_candidate_profiles(id, candidate_id, full_name, mobile),
+        job_posting:rms_job_postings(id, title)
+      )
+    `)
+    .eq('training_batch_id', batchId)
+    .order('allocated_at', { ascending: false });
+
+  return { data: (data ?? []) as any[], error };
+}
+
+export async function updateAllocationStatus(
+  allocationId: string,
+  completionStatus: 'pending' | 'in_progress' | 'completed' | 'absent'
+): Promise<{ data: any; error: any }> {
+  const isCompleted = completionStatus === 'completed';
+  const { data, error } = await supabase
+    .from('rms_training_allocations')
+    .update({
+      completion_status: completionStatus,
+      completed_at: isCompleted ? new Date().toISOString() : null,
+    })
+    .eq('id', allocationId)
+    .select()
+    .single();
+
+  return { data, error };
+}
+
+export async function listEligibleCandidatesForTraining(): Promise<{ data: any[]; error: any }> {
+  const { data, error } = await supabase
+    .from('rms_appointment_letters')
+    .select(`
+      application_id,
+      letter_number,
+      signature_status,
+      onboarding_payment_status,
+      application:rms_applications(
+        id,
+        application_number,
+        status,
+        candidate:rms_candidate_profiles(id, candidate_id, full_name, mobile),
+        job_posting:rms_job_postings(id, title)
+      )
+    `)
+    .eq('signature_status', 'signed')
+    .in('onboarding_payment_status', ['completed', 'waived', 'not_applicable']);
+
+  return { data: (data ?? []) as any[], error };
+}
+
+export async function allocateCandidateToTrainingBatch(
+  applicationId: string,
+  batchId: string,
+  allocatedByUserId?: string
+): Promise<{ data: any; error: any }> {
+  const { data, error } = await supabase
+    .from('rms_training_allocations')
+    .insert([
+      {
+        application_id: applicationId,
+        training_batch_id: batchId,
+        allocated_by: allocatedByUserId || null,
+        completion_status: 'in_progress',
+        allocated_at: new Date().toISOString(),
+      }
+    ])
+    .select()
+    .single();
+
+  return { data, error };
+}
+
 // ===== Appointment Letters =====
 export async function getMyAppointmentLetter(applicationId: string) {
-  const { data, error } = await supabase
+  const client = await getPreferredCandidateClient();
+  const { data, error } = await client
     .from('rms_appointment_letters' as never)
     .select('*')
     .eq('application_id', applicationId)
@@ -1354,41 +1887,33 @@ export async function listNotificationTemplates() {
 
 export async function upsertNotificationTemplate(template: Partial<RmsNotificationTemplate> & { event_key: string; channel: string; body: string }) {
   const { data, error } = await supabase
-    .from('rms_notification_templates' as never)
-    .upsert(template, { onConflict: 'event_key,channel' })
+    .from('rms_notification_templates')
+    .upsert(template as Partial<RmsNotificationTemplate>, { onConflict: 'event_key,channel' })
     .select()
     .single();
   return { data: data as RmsNotificationTemplate | null, error };
 }
 
 // ===== Dashboard summary helpers =====
-export async function getCandidateDashboardSummary(candidateId: string, userId: string) {
+export async function getCandidateDashboardSummary(candidateId: string, _userId: string) {
   const [
     applicationsRes,
     documentsRes,
-    paymentsRes,
   ] = await Promise.all([
     supabase
-      .from('rms_applications' as never)
+      .from('rms_applications')
       .select(`*, job_posting:rms_job_postings(id, title, slug), interview_booking:rms_interview_bookings(*, slot:rms_interview_slots(*))`)
       .eq('candidate_id', candidateId)
       .order('created_at', { ascending: false }),
     supabase
-      .from('rms_candidate_documents' as never)
+      .from('rms_candidate_documents')
       .select('*')
       .eq('candidate_id', candidateId)
       .in('status', ['pending', 'correction_required']),
-    supabase
-      .from('rms_payments' as never)
-      .select('*, application:rms_applications(job_posting:rms_job_postings(title))')
-      .in('status', ['pending', 'failed'])
-      .in('application_id',
-        // sub-select candidate's application IDs — handled via filter below
-        ['']),
   ]);
 
   return {
-    applications: (applicationsRes.data ?? []) as RmsApplicationWithDetails[],
+    applications: (applicationsRes.data ?? []) as unknown as RmsApplicationWithDetails[],
     pendingDocuments: (documentsRes.data ?? []) as RmsCandidateDocument[],
   };
 }
@@ -1484,15 +2009,116 @@ export async function listInterviewSlotsForHR(filters?: { job_posting_id?: strin
     .select(`*, job_posting:rms_job_postings(id, title), bookings:rms_interview_bookings(id, attendance_status, google_meet_link, reschedule_count, no_show_reattempt_approved, application:rms_applications(id, candidate:rms_candidate_profiles(full_name, mobile), job_posting:rms_job_postings(title)))`)
     .order('slot_date', { ascending: true })
     .order('slot_time', { ascending: true });
-  if (filters?.job_posting_id) q = q.eq('job_posting_id', filters.job_posting_id);
+  if (filters?.job_posting_id) {
+    if (filters.job_posting_id === 'pooled' || filters.job_posting_id === 'all_positions') {
+      q = q.is('job_posting_id', null);
+    } else if (filters.job_posting_id !== 'all') {
+      q = q.eq('job_posting_id', filters.job_posting_id);
+    }
+  }
   if (filters?.drive_id) q = q.eq('drive_id', filters.drive_id);
   const { data, error } = await q;
   return { data: (data ?? []) as any[], error };
 }
 
+export async function updateJobInterviewLifecycle(
+  jobPostingId: string,
+  newStatus: PositionInterviewStatus,
+  details?: {
+    reason?: string;
+    changedBy?: string;
+    effectiveDate?: string;
+    expectedResumeDate?: string;
+    allowFutureReopen?: boolean;
+    cancelScope?: 'new_only' | 'all_existing';
+  }
+): Promise<{ data: any; error: any }> {
+  // 1. Fetch current vacancy_allocations from rms_job_postings
+  const { data: job, error: fetchErr } = await supabase
+    .from('rms_job_postings' as never)
+    .select('id, title, vacancy_allocations')
+    .eq('id', jobPostingId)
+    .single();
+
+  if (fetchErr || !job) {
+    return { data: null, error: fetchErr || new Error('Job posting not found') };
+  }
+
+  const currentAlloc = (((job as any).vacancy_allocations || {}) as VacancyAllocationsConfig);
+  const oldStatus: PositionInterviewStatus = currentAlloc.interview_status || 'active';
+  const history: PositionInterviewHistoryEntry[] = Array.isArray(currentAlloc.interview_history)
+    ? [...currentAlloc.interview_history]
+    : [];
+
+  const historyEntry: PositionInterviewHistoryEntry = {
+    timestamp: new Date().toISOString(),
+    old_status: oldStatus,
+    new_status: newStatus,
+    changed_by: details?.changedBy || 'HR Admin',
+    reason: details?.reason || undefined,
+    effective_date: details?.effectiveDate || undefined,
+    expected_resume_date: details?.expectedResumeDate || undefined,
+    allow_future_reopen: details?.allowFutureReopen !== undefined ? details.allowFutureReopen : true,
+    cancel_scope: details?.cancelScope || 'new_only',
+  };
+  history.push(historyEntry);
+
+  const updatedAlloc: VacancyAllocationsConfig = {
+    ...currentAlloc,
+    interview_status: newStatus,
+    interview_status_reason: details?.reason || null,
+    interview_effective_date: details?.effectiveDate || null,
+    interview_expected_resume_date: details?.expectedResumeDate || null,
+    interview_allow_future_reopen: details?.allowFutureReopen !== undefined ? details.allowFutureReopen : true,
+    interview_cancel_scope: details?.cancelScope || 'new_only',
+    interview_updated_at: new Date().toISOString(),
+    interview_history: history,
+  };
+
+  const { data, error } = await supabase
+    .from('rms_job_postings')
+    .update({
+      vacancy_allocations: updatedAlloc,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', jobPostingId)
+    .select('id, title, vacancy_allocations')
+    .single();
+
+  // If cancelling all existing bookings was explicitly selected:
+  if (!error && newStatus === 'cancelled' && details?.cancelScope === 'all_existing') {
+    try {
+      const { data: apps } = await supabase
+        .from('rms_applications')
+        .select('id')
+        .eq('job_posting_id', jobPostingId);
+
+      if (apps && apps.length > 0) {
+        const appIds = (apps as any[]).map(a => a.id);
+        await supabase
+          .from('rms_interview_bookings')
+          .update({
+            attendance_status: 'cancelled',
+            notes: `Interview drive cancelled by admin: ${details?.reason || 'Administrative cancellation'}`
+          } as never)
+          .in('application_id', appIds)
+          .eq('attendance_status', 'booked');
+      }
+    } catch (cancelErr) {
+      console.warn('[updateJobInterviewLifecycle] Error cancelling existing bookings:', cancelErr);
+    }
+  }
+
+  return { data, error };
+}
+
+export async function toggleJobInterviewBooking(jobPostingId: string, enabled: boolean) {
+  return updateJobInterviewLifecycle(jobPostingId, enabled ? 'active' : 'paused', { reason: 'Quick toggle update' });
+}
+
 export async function createInterviewSlot(slot: Partial<RmsInterviewSlot> & { slot_date: string; slot_time: string }) {
   const { data, error } = await supabase
-    .from('rms_interview_slots' as never)
+    .from('rms_interview_slots')
     .insert([slot])
     .select()
     .single();
@@ -1501,7 +2127,7 @@ export async function createInterviewSlot(slot: Partial<RmsInterviewSlot> & { sl
 
 export async function updateInterviewSlot(id: string, updates: Partial<RmsInterviewSlot & { interviewer_name?: string }>) {
   const { data, error } = await supabase
-    .from('rms_interview_slots' as never)
+    .from('rms_interview_slots')
     .update(updates)
     .eq('id', id)
     .select()
@@ -1509,11 +2135,184 @@ export async function updateInterviewSlot(id: string, updates: Partial<RmsInterv
   return { data: data as RmsInterviewSlot | null, error };
 }
 
-export async function bookApplicationToSlot(applicationId: string, slotId: string) {
+export async function resolveCandidateApplication(jobId: string, candidateMobile: string) {
+  if (!jobId || !candidateMobile) return { data: null, error: null };
+  const clean = candidateMobile.replace(/\D/g, '').slice(-10);
+  if (clean.length !== 10) return { data: null, error: null };
+
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+
+  try {
+    const { data, error } = await (client.rpc as any)('rms_resolve_candidate_application', {
+      p_job_id: jobId,
+      p_candidate_mobile: clean,
+    });
+
+    if (error || !data || !data.success) {
+      return { data: null, error };
+    }
+
+    return {
+      data: {
+        id: data.application_id,
+        application_number: data.application_number,
+        status: data.status,
+        candidate_id: data.candidate_id,
+        submitted_at: data.submitted_at,
+        effective_workflow_mode: data.effective_workflow_mode ?? null,
+        screening_status: data.screening_status ?? null,
+        screening_remarks: data.screening_remarks ?? null,
+        more_info_request_note: data.more_info_request_note ?? null,
+        interview_invitation_status: data.interview_invitation_status ?? null,
+        interview_invitation_expires_at: data.interview_invitation_expires_at ?? null,
+      } as RmsApplication,
+      error: null,
+    };
+  } catch (err: any) {
+    return { data: null, error: err };
+  }
+}
+
+export async function bookApplicationToSlot(applicationId: string, slotId: string, candidateMobile?: string) {
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+
+  // Resolve verified candidate mobile for Custom WhatsApp OTP architecture
+  let resolvedMobile = candidateMobile;
+  if (!resolvedMobile && typeof window !== 'undefined') {
+    try {
+      resolvedMobile =
+        sessionStorage.getItem('maha_candidate_verified_mobile') ||
+        localStorage.getItem('maha_candidate_verified_mobile') ||
+        undefined;
+    } catch {}
+  }
+
+  // Canonical UUID validation regex
+  const isValidUuid = (val?: string | null): boolean =>
+    Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val.trim()));
+
+  let targetAppId = (applicationId || '').trim();
+
+  // If application ID is synthetic or non-UUID, resolve authoritatively from the database
+  if (!isValidUuid(targetAppId) && resolvedMobile) {
+    // Determine job posting ID from slot if available
+    try {
+      const { data: slotRec } = await client
+        .from('rms_interview_slots' as never)
+        .select('job_posting_id')
+        .eq('id', slotId)
+        .maybeSingle();
+
+      const jobId = (slotRec as any)?.job_posting_id;
+      if (jobId) {
+        const resolved = await resolveCandidateApplication(jobId, resolvedMobile);
+        if (resolved?.data?.id && isValidUuid(resolved.data.id)) {
+          targetAppId = resolved.data.id;
+        }
+      }
+    } catch {}
+  }
+
+  if (!isValidUuid(targetAppId)) {
+    return {
+      data: null,
+      error: {
+        message: 'Valid application UUID is required. No synthetic fallbacks permitted.',
+        code: 'INVALID_APPLICATION_ID',
+      } as any,
+    };
+  }
+
+  // Candidate pre-check: enforce per-job HR screening & invitation gate before slot booking RPC
+  if (candidateSession) {
+    try {
+      const { data: appGateRow } = await client
+        .from('rms_applications')
+        .select(`
+          id, status, effective_workflow_mode, screening_status,
+          interview_invitation_status, interview_invitation_expires_at,
+          job_posting:rms_job_postings(id, interview_workflow_mode)
+        `)
+        .eq('id', targetAppId)
+        .maybeSingle();
+
+      if (appGateRow) {
+        const gate = isInterviewBookingUnlockedForApplication(appGateRow as any, (appGateRow as any).job_posting);
+        if (!gate.unlocked) {
+          return {
+            data: null,
+            error: {
+              message: gate.reason || 'Interview booking is currently locked pending HR screening and official invitation.',
+              code: gate.isExpired
+                ? 'INVITATION_EXPIRED'
+                : (gate.screeningStatus === 'shortlisted' ? 'INVITATION_REQUIRED' : 'SCREENING_REQUIRED'),
+            } as any,
+          };
+        }
+      }
+    } catch (gateErr) {
+      console.warn('[bookApplicationToSlot] Screening gate pre-check warning:', gateErr);
+    }
+  }
+
+  // Authoritative Backend Enforcement:
+  // 1. Identify authenticated candidate
+  // 2. Verify candidate owns the specific application
+  // 3. Retrieve authoritative application submitted_at & convert to Asia/Kolkata calendar date
+  // 4. Reject same-day or earlier booking attempts and expired/full/mismatched slots
+  const [actor, appLookupRes, slotLookupRes] = await Promise.all([
+    resolveBookingActorContext(resolvedMobile),
+    client
+      .from('rms_applications')
+      .select('id, candidate_id, job_posting_id, status, submitted_at, candidate:rms_candidate_profiles(id, user_id, mobile)')
+      .eq('id', targetAppId)
+      .maybeSingle(),
+    client
+      .from('rms_interview_slots' as never)
+      .select('id, job_posting_id, slot_date, slot_time, capacity, booked_count, status')
+      .eq('id', slotId)
+      .maybeSingle(),
+  ]);
+
+  if (appLookupRes.error) {
+    return {
+      data: null,
+      error: {
+        message: appLookupRes.error.message || 'Unable to verify application record before booking.',
+        code: 'APP_LOOKUP_FAILED',
+      } as any,
+    };
+  }
+  if (slotLookupRes.error) {
+    return {
+      data: null,
+      error: {
+        message: slotLookupRes.error.message || 'Unable to verify selected interview slot.',
+        code: 'SLOT_LOOKUP_FAILED',
+      } as any,
+    };
+  }
+
+  const bookingCheck = validateApplicationSlotBookingRules({
+    actor,
+    application: (appLookupRes.data as unknown as AuthoritativeApplicationRecord | null) ?? null,
+    slot: (slotLookupRes.data as unknown as AuthoritativeSlotRecord | null) ?? null,
+  });
+
+  if (!bookingCheck.ok) {
+    return {
+      data: null,
+      error: bookingCheck.error as any,
+    };
+  }
+
   // 1. Atomic Concurrency-Safe Booking via PostgreSQL RPC with row-level locking
-  const { data: rpcRes, error: rpcErr } = await (supabase.rpc as any)('rms_book_interview_slot', {
-    p_application_id: applicationId,
+  const { data: rpcRes, error: rpcErr } = await (client.rpc as any)('rms_book_interview_slot', {
+    p_application_id: targetAppId,
     p_slot_id: slotId,
+    p_candidate_mobile: resolvedMobile || null,
   });
 
   if (rpcErr) {
@@ -1531,57 +2330,40 @@ export async function bookApplicationToSlot(applicationId: string, slotId: strin
     return {
       data: null,
       error: {
-        message: rpcRes?.message || 'Interview slot booking was unsuccessful.',
+        message: rpcRes?.error || rpcRes?.message || 'Interview slot booking was unsuccessful.',
         code: rpcRes?.code || 'SLOT_FULL',
       } as any,
     };
   }
 
+  const resolvedBookingId = rpcRes.booking_id || rpcRes.booking?.id || rpcRes.id;
+
   const bookingData = {
+    id: resolvedBookingId,
+    application_id: applicationId,
+    slot_id: rpcRes.slot_id || rpcRes.booking?.slot_id || slotId,
+    booked_at: rpcRes.booking?.booked_at || new Date().toISOString(),
+    attendance_status: rpcRes.booking?.attendance_status || 'booked',
     ...rpcRes.booking,
-    slot: rpcRes.slot,
+    slot: rpcRes.slot || {
+      id: rpcRes.slot_id || slotId,
+      slot_date: rpcRes.slot_date,
+      slot_time: rpcRes.slot_time,
+    },
   };
 
-  // 2. Dispatch Interview Confirmation WhatsApp Template (non-blocking)
-  try {
-    const { data: appData } = await supabase
-      .from('rms_applications' as never)
-      .select(`
-        job_posting:rms_job_postings(title),
-        candidate:rms_candidate_profiles(full_name, mobile)
-      `)
-      .eq('id', applicationId)
-      .single();
-
-    const app = appData as any;
-    const candidateMobile = app?.candidate?.mobile;
-    const candidateName = app?.candidate?.full_name || 'Candidate';
-    const jobTitle = app?.job_posting?.title || 'Job';
-    const slot = rpcRes.slot;
-    const slotDate = slot?.slot_date || '';
-    const slotTime = slot?.slot_time?.slice(0, 5) || '';
-    const venueOrLink = slot?.location_or_link || (slot?.mode === 'online' ? 'Online Video Call' : 'Designated Centre');
-
-    if (candidateMobile) {
-      await sendInterviewConfirmedTemplate(
-        candidateMobile,
-        candidateName,
-        jobTitle,
-        slotDate,
-        slotTime,
-        venueOrLink,
-      );
-    }
-  } catch (notifErr) {
-    console.error('[bookApplicationToSlot] Failed to dispatch interview confirmation WhatsApp:', notifErr);
-  }
+  // 2. Immediately dispatch queued Interview Confirmation (`09_mode_ab_interview_slot_booking_confirmation`) cleanly
+  // without duplicating client vs queue sends; 24h & Joining Link reminders remain scheduled in rms_notification_queue.
+  dispatchEntityNotifications(targetAppId).catch(notifErr => {
+    console.warn('[bookApplicationToSlot] Entity WhatsApp dispatch warning:', notifErr);
+  });
 
   return { data: bookingData as RmsInterviewBooking, error: null };
 }
 
 export async function updateInterviewAttendance(bookingId: string, status: 'booked' | 'present' | 'absent' | 'rescheduled') {
   const { data, error } = await supabase
-    .from('rms_interview_bookings' as never)
+    .from('rms_interview_bookings')
     .update({ attendance_status: status })
     .eq('id', bookingId)
     .select()
@@ -1626,7 +2408,7 @@ async function syncCRMActivity(applicationId: string, activityType: string, desc
 
 export async function verifyDocument(docId: string, verifiedBy: string) {
   const { data, error } = await supabase
-    .from('rms_candidate_documents' as never)
+    .from('rms_candidate_documents')
     .update({ status: 'verified', verified_by: verifiedBy, verified_at: new Date().toISOString() })
     .eq('id', docId)
     .select()
@@ -1640,7 +2422,7 @@ export async function verifyDocument(docId: string, verifiedBy: string) {
 
 export async function rejectDocument(docId: string, reason: string, verifiedBy: string) {
   const { data, error } = await supabase
-    .from('rms_candidate_documents' as never)
+    .from('rms_candidate_documents')
     .update({ status: 'rejected', rejection_reason: reason, verified_by: verifiedBy, verified_at: new Date().toISOString() })
     .eq('id', docId)
     .select()
@@ -1654,7 +2436,7 @@ export async function rejectDocument(docId: string, reason: string, verifiedBy: 
 
 export async function requestDocumentCorrection(docId: string, reason: string) {
   const { data, error } = await supabase
-    .from('rms_candidate_documents' as never)
+    .from('rms_candidate_documents')
     .update({ status: 'correction_required', rejection_reason: reason })
     .eq('id', docId)
     .select()
@@ -1672,7 +2454,7 @@ export async function requestDocumentCorrection(docId: string, reason: string) {
 
 export async function addApplicationNote(applicationId: string, content: string, createdBy: string | null) {
   const { data, error } = await supabase
-    .from('rms_application_notes' as never)
+    .from('rms_application_notes')
     .insert([{ application_id: applicationId, content, created_by: createdBy }])
     .select()
     .single();
@@ -1752,7 +2534,23 @@ export async function listApplicationsForHR(filters?: {
     results = results.filter(a => !!a.is_trashed);
   }
 
-  if (filters?.status) results = results.filter(a => a.status === filters.status);
+  if (filters?.status) {
+    if (filters.status === 'wait_list') {
+      results = results.filter(a =>
+        a.status === 'wait_list' ||
+        a.final_selection_status === 'wait_list' ||
+        (a.status === 'under_review' && Boolean(a.final_selection_remarks?.includes('[Waitlisted]')))
+      );
+    } else if (filters.status === 'under_review') {
+      results = results.filter(a =>
+        a.status === 'under_review' &&
+        a.final_selection_status !== 'wait_list' &&
+        !(a.final_selection_remarks?.includes('[Waitlisted]'))
+      );
+    } else {
+      results = results.filter(a => a.status === filters.status);
+    }
+  }
   if (filters?.district) {
     results = results.filter(a => {
       const c = a.candidate as { district?: string } | undefined;
@@ -2086,16 +2884,16 @@ export async function checkDuplicateAadhaar(aadhaar: string, userId: string): Pr
 }
 
 export async function getMyPayments(candidateId: string) {
+  const client = await getPreferredCandidateClient();
   // Get all active application IDs for this candidate first
-  const { data: apps } = await supabase
+  const { data: apps } = await client
     .from('rms_applications' as never)
     .select('id')
-    .eq('candidate_id', candidateId)
-    .or('is_trashed.is.null,is_trashed.eq.false');
+    .eq('candidate_id', candidateId);
   const appIds = (apps ?? []).map((a: { id: string }) => a.id);
   if (appIds.length === 0) return { data: [], error: null };
 
-  const { data, error } = await supabase
+  const { data, error } = await client
     .from('rms_payments' as never)
     .select(`*, receipt:rms_payment_receipts(*), application:rms_applications(id, application_number, job_posting:rms_job_postings(title))`)
     .in('application_id', appIds)
@@ -2104,35 +2902,118 @@ export async function getMyPayments(candidateId: string) {
 }
 
 export async function getMyInterviewBookings(candidateId: string) {
-  const { data: apps } = await supabase
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+
+  const { data: apps } = await client
     .from('rms_applications' as never)
     .select('id')
     .eq('candidate_id', candidateId);
   const appIds = (apps ?? []).map((a: { id: string }) => a.id);
   if (appIds.length === 0) return { data: [], error: null };
 
-  const { data, error } = await supabase
+  const { data, error } = await client
     .from('rms_interview_bookings' as never)
-    .select(`*, slot:rms_interview_slots(*, job_posting:rms_job_postings(id, title)), application:rms_applications(id, application_number, job_posting:rms_job_postings(title))`)
+    .select(`*, slot:rms_interview_slots(*, job_posting:rms_job_postings(id, title)), application:rms_applications(id, application_number, job_posting_id, candidate_id, job_posting:rms_job_postings(id, title))`)
     .in('application_id', appIds)
     .order('booked_at', { ascending: false });
   return { data: (data ?? []) as (RmsInterviewBooking & { slot?: RmsInterviewSlot & { job_posting?: Pick<RmsJobPosting, 'id' | 'title'> }; application?: RmsApplicationWithDetails })[], error };
 }
 
 export async function getMyAllAppointmentLetters(candidateId: string) {
-  const { data: apps } = await supabase
+  const client = await getPreferredCandidateClient();
+  const { data: apps } = await client
     .from('rms_applications' as never)
     .select('id')
     .eq('candidate_id', candidateId);
   const appIds = (apps ?? []).map((a: { id: string }) => a.id);
   if (appIds.length === 0) return { data: [], error: null };
 
-  const { data, error } = await supabase
+  const { data, error } = await client
     .from('rms_appointment_letters' as never)
     .select(`*, application:rms_applications(id, application_number, job_posting:rms_job_postings(title))`)
     .in('application_id', appIds)
     .order('issued_at', { ascending: false });
   return { data: (data ?? []) as (RmsAppointmentLetter & { application?: RmsApplicationWithDetails })[], error };
+}
+
+export type CandidateDocClientScope = 'auto' | 'candidate' | 'staff';
+
+export function extractCandidateDocObjectPath(storagePath: string): string {
+  const trimmed = (storagePath || '').trim();
+  if (!trimmed) return '';
+  let candidateKey = '';
+  if (!/^https?:\/\//i.test(trimmed)) {
+    candidateKey = trimmed.replace(/^\/+/, '').replace(/^candidate-docs\//i, '');
+  } else {
+    const marker = '/candidate-docs/';
+    const idx = trimmed.indexOf(marker);
+    if (idx === -1) return '';
+    const tail = trimmed.slice(idx + marker.length).split('?')[0];
+    try {
+      candidateKey = decodeURIComponent(tail);
+    } catch {
+      candidateKey = tail;
+    }
+  }
+  const normalized = candidateKey.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!normalized || normalized.split('/').some((seg) => seg === '..' || seg === '.')) {
+    return '';
+  }
+  return normalized;
+}
+
+export async function getCandidateDocumentSignedUrl(
+  storagePath: string,
+  expiresInSeconds: number = 300,
+  clientScope: CandidateDocClientScope = 'auto',
+): Promise<{ url: string | null; error: string | null }> {
+  const objectKey = extractCandidateDocObjectPath(storagePath);
+  if (!objectKey) {
+    return { url: null, error: 'Invalid document storage path.' };
+  }
+  const ttl = Number.isFinite(expiresInSeconds)
+    ? Math.min(3600, Math.max(1, Math.floor(expiresInSeconds)))
+    : 300;
+
+  let client = supabase;
+  if (clientScope === 'candidate') {
+    const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+    if (!candidateSession) {
+      return { url: null, error: 'Candidate authentication session required to view this document.' };
+    }
+    client = candidateSupabase;
+  } else if (clientScope === 'staff') {
+    const staffSession = (await supabase.auth.getSession()).data.session;
+    if (!staffSession) {
+      return { url: null, error: 'Staff authentication session required to view candidate documents.' };
+    }
+    client = supabase;
+  } else {
+    const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+    if (candidateSession) {
+      client = candidateSupabase;
+    } else {
+      const staffSession = (await supabase.auth.getSession()).data.session;
+      if (!staffSession) {
+        return { url: null, error: 'Authentication session required to access private documents.' };
+      }
+      client = supabase;
+    }
+  }
+
+  try {
+    const { data, error } = await client.storage
+      .from('candidate-docs')
+      .createSignedUrl(objectKey, ttl);
+
+    if (error || !data?.signedUrl) {
+      return { url: null, error: error?.message || 'Failed to generate secure document URL.' };
+    }
+    return { url: data.signedUrl, error: null };
+  } catch (err: any) {
+    return { url: null, error: err?.message || 'Unexpected error generating document URL.' };
+  }
 }
 
 export async function uploadCandidateDocument(
@@ -2145,24 +3026,24 @@ export async function uploadCandidateDocument(
 ) {
   const ext = file.name.split('.').pop() ?? 'bin';
   const path = `${userId}/${applicationId}/${documentType}-${Date.now()}.${ext}`;
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
 
-  const { error: uploadErr } = await supabase.storage
+  const { error: uploadErr } = await client.storage
     .from('candidate-docs')
     .upload(path, file, { upsert: true });
 
   if (uploadErr) return { data: null, error: uploadErr };
 
-  const { data: { publicUrl } } = supabase.storage.from('candidate-docs').getPublicUrl(path);
-
-  const { data, error } = await supabase
-    .from('rms_candidate_documents' as never)
+  const { data, error } = await client
+    .from('rms_candidate_documents')
     .upsert([{
       candidate_id: candidateId,
       application_id: applicationId,
       document_type: documentType,
       document_label: documentLabel,
       file_name: file.name,
-      storage_path: publicUrl,
+      storage_path: path,
       status: 'uploaded',
     }], { onConflict: 'candidate_id,application_id,document_type' })
     .select()
@@ -2174,7 +3055,7 @@ export async function uploadCandidateDocument(
 // ===== Dynamic Job Badges =====
 export async function listJobBadges(jobId: string) {
   const { data, error } = await supabase
-    .from('rms_job_badges' as never)
+    .from('rms_job_badges')
     .select('*')
     .eq('job_id', jobId)
     .order('order', { ascending: true });
@@ -2183,7 +3064,7 @@ export async function listJobBadges(jobId: string) {
 
 export async function upsertJobBadge(badge: Partial<RmsJobBadge> & { job_id: string; title: string }) {
   const { data, error } = await supabase
-    .from('rms_job_badges' as never)
+    .from('rms_job_badges')
     .upsert(badge, { onConflict: 'id' })
     .select()
     .single();
@@ -2191,13 +3072,13 @@ export async function upsertJobBadge(badge: Partial<RmsJobBadge> & { job_id: str
 }
 
 export async function deleteJobBadge(id: string) {
-  return supabase.from('rms_job_badges' as never).delete().eq('id', id);
+  return supabase.from('rms_job_badges').delete().eq('id', id);
 }
 
 // ===== Custom Recruitment Steps =====
 export async function listRecruitmentSteps(jobId: string) {
   const { data, error } = await supabase
-    .from('rms_recruitment_steps' as never)
+    .from('rms_recruitment_steps')
     .select('*')
     .eq('job_id', jobId)
     .order('order', { ascending: true });
@@ -2206,7 +3087,7 @@ export async function listRecruitmentSteps(jobId: string) {
 
 export async function upsertRecruitmentStep(step: Partial<RmsRecruitmentStep> & { job_id: string; label: string }) {
   const { data, error } = await supabase
-    .from('rms_recruitment_steps' as never)
+    .from('rms_recruitment_steps')
     .upsert(step, { onConflict: 'id' })
     .select()
     .single();
@@ -2214,13 +3095,13 @@ export async function upsertRecruitmentStep(step: Partial<RmsRecruitmentStep> & 
 }
 
 export async function deleteRecruitmentStep(id: string) {
-  return supabase.from('rms_recruitment_steps' as never).delete().eq('id', id);
+  return supabase.from('rms_recruitment_steps').delete().eq('id', id);
 }
 
 // ===== Custom Job FAQs =====
 export async function listJobFaqs(jobId: string) {
   const { data, error } = await supabase
-    .from('rms_job_faqs' as never)
+    .from('rms_job_faqs')
     .select('*')
     .eq('job_id', jobId)
     .order('order', { ascending: true });
@@ -2229,7 +3110,7 @@ export async function listJobFaqs(jobId: string) {
 
 export async function upsertJobFaq(faq: Partial<RmsJobFaq> & { job_id: string; question: string; answer: string }) {
   const { data, error } = await supabase
-    .from('rms_job_faqs' as never)
+    .from('rms_job_faqs')
     .upsert(faq, { onConflict: 'id' })
     .select()
     .single();
@@ -2237,16 +3118,30 @@ export async function upsertJobFaq(faq: Partial<RmsJobFaq> & { job_id: string; q
 }
 
 export async function deleteJobFaq(id: string) {
-  return supabase.from('rms_job_faqs' as never).delete().eq('id', id);
+  return supabase.from('rms_job_faqs').delete().eq('id', id);
 }
 
 // ============================================================
 // Phase 5 Integrations (Resume, CRM Timeline, Audit Logging)
 // ============================================================
 
-export async function getExistingApplication(candidateId: string, jobId: string) {
+export async function getExistingApplication(candidateId: string, jobId: string, candidateMobile?: string) {
   if (!candidateId || !jobId) {
     return { data: null, error: null };
+  }
+
+  // Authoritative Database Resolution: If mobile number is available, verify live database first
+  const mobile = candidateMobile || (candidateId.startsWith('dummy-candidate-') ? candidateId.replace('dummy-candidate-', '') : undefined);
+  if (mobile) {
+    const cleanMob = mobile.replace(/\D/g, '').slice(-10);
+    if (cleanMob.length === 10) {
+      try {
+        const resolved = await resolveCandidateApplication(jobId, cleanMob);
+        if (resolved.data && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(resolved.data.id)) {
+          return { data: resolved.data, error: null };
+        }
+      } catch {}
+    }
   }
 
   // Local Dummy Mode: check simulated candidate application in storage
@@ -2264,12 +3159,14 @@ export async function getExistingApplication(candidateId: string, jobId: string)
     return { data: null, error: null };
   }
 
-  const { data, error } = await supabase
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+
+  const { data, error } = await client
     .from('rms_applications' as never)
     .select('*')
     .eq('candidate_id', candidateId)
     .eq('job_posting_id', jobId)
-    .or('is_trashed.is.null,is_trashed.eq.false')
     .order('created_at', { ascending: false })
     .limit(1)
     .maybeSingle();
@@ -2715,18 +3612,40 @@ export async function listInterviewers(): Promise<{ data: RmsInterviewer[]; erro
   try {
     const { data, error } = await supabase
       .from('rms_interviewers')
-      .select(`
-        *,
-        user_profile:profiles!rms_interviewers_user_id_fkey(id, full_name, email, designation, department, is_active),
-        authorizer:profiles!rms_interviewers_authorized_by_fkey(id, full_name)
-      `)
+      .select('*')
       .order('created_at', { ascending: false });
 
     if (error) return { data: [], error: error.message };
-    const mapped = (data ?? []).map((row: any) => ({
-      ...row,
-      authorized_by_name: row.authorizer?.full_name || null,
-    }));
+    if (!data || data.length === 0) return { data: [], error: null };
+
+    const userIds = Array.from(new Set([
+      ...data.map((r: any) => r.user_id),
+      ...data.map((r: any) => r.authorized_by).filter(Boolean)
+    ]));
+
+    const profilesMap = new Map<string, any>();
+    if (userIds.length > 0) {
+      try {
+        const { data: profs } = await supabase
+          .from('profiles')
+          .select('id, full_name, email, designation, department, is_active')
+          .in('id', userIds);
+        (profs || []).forEach((p: any) => profilesMap.set(p.id, p));
+      } catch (pErr) {
+        console.warn('[listInterviewers] Could not fetch profiles:', pErr);
+      }
+    }
+
+    const mapped = data.map((row: any) => {
+      const userProfile = profilesMap.get(row.user_id) || null;
+      const authorizer = row.authorized_by ? profilesMap.get(row.authorized_by) : null;
+      return {
+        ...row,
+        user_profile: userProfile,
+        authorizer: authorizer ? { id: authorizer.id, full_name: authorizer.full_name } : null,
+        authorized_by_name: authorizer?.full_name || null,
+      };
+    });
     return { data: mapped as RmsInterviewer[], error: null };
   } catch (err: any) {
     return { data: [], error: err.message || 'Failed to fetch interviewers' };
@@ -2913,13 +3832,13 @@ export async function listRescheduleRequests(status?: string): Promise<{ data: R
         candidate:rms_candidate_profiles(id, full_name, mobile),
         job_posting:rms_job_postings(id, title)
       ),
-      current_booking:rms_interview_bookings(id, slot_id, booked_at, attendance_status),
+      current_booking:rms_interview_bookings(id, slot_id, booked_at, attendance_status, reschedule_count, reattempt_reschedule_count, is_reattempt, slot:rms_interview_slots(id, slot_date, slot_time, mode, location_or_link)),
       requested_slot:rms_interview_slots(id, slot_date, slot_time, mode, location_or_link)
     `)
     .order('created_at', { ascending: false });
 
   if (status) {
-    query = query.eq('status', status);
+    query = query.eq('status', status as RmsRescheduleRequest['status']);
   }
 
   const { data, error } = await query;
@@ -2936,6 +3855,9 @@ export async function reviewRescheduleRequest(requestId: string, action: 'approv
 
   if (error) return { data: null, error: error.message };
   if (data && data.success === false) return { data: null, error: data.error };
+  if (action === 'approved' && (data as any)?.application_id) {
+    dispatchEntityNotifications((data as any).application_id).catch(() => {});
+  }
   return { data, error: null };
 }
 
@@ -2960,6 +3882,193 @@ export async function approveNoShowReattempt(bookingId: string, adminRemarks: st
   if (error) return { data: null, error: error.message };
   if (data && data.success === false) return { data: null, error: data.error };
   return { data, error: null };
+}
+
+export async function listNoShowRequests(): Promise<{ data: any[]; error: string | null }> {
+  const { data, error } = await supabase
+    .from('rms_no_show_requests' as any)
+    .select(`
+      *,
+      application:rms_applications (
+        id,
+        application_number,
+        candidate:rms_candidate_profiles (
+          id,
+          full_name,
+          candidate_id,
+          mobile
+        ),
+        job:rms_job_postings (
+          id,
+          title
+        )
+      ),
+      booking:rms_interview_bookings (
+        id,
+        slot_id,
+        attendance_status,
+        no_show_count,
+        reschedule_count
+      )
+    `)
+    .order('created_at', { ascending: false });
+
+  if (error) return { data: [], error: error.message };
+  return { data: (data as any) || [], error: null };
+}
+
+export async function reviewNoShowRequest(
+  requestId: string,
+  action: 'approve' | 'reject',
+  remarks?: string,
+  emergencyException = false,
+): Promise<{ data: any; error: string | null }> {
+  const { data, error } = await (supabase.rpc as any)('rms_review_no_show_request', {
+    p_request_id: requestId,
+    p_action: action,
+    p_remarks: remarks || '',
+    p_emergency_exception: emergencyException,
+  });
+
+  if (error) return { data: null, error: error.message };
+  if (data && data.success === false) return { data: null, error: data.error || 'Failed to review no-show request.' };
+  if (action === 'approve' && (data as any)?.application_id) {
+    dispatchEntityNotifications((data as any).application_id).catch(() => {});
+  }
+  return { data, error: null };
+}
+
+export async function deleteInterviewSlot(slotId: string): Promise<{ success: boolean; error: string | null }> {
+  try {
+    const { data: slot, error: fetchErr } = await supabase
+      .from('rms_interview_slots' as never)
+      .select('id, status, booked_count, bookings:rms_interview_bookings(id, attendance_status)')
+      .eq('id', slotId)
+      .single();
+
+    if (fetchErr) {
+      return { success: false, error: (fetchErr as any)?.message || 'Failed to find slot' };
+    }
+
+    const s = slot as any;
+    const activeBookings = (s.bookings || []).filter(
+      (b: any) => b.attendance_status !== 'cancelled' && b.attendance_status !== 'rescheduled'
+    );
+
+    if (activeBookings.length > 0) {
+      return {
+        success: false,
+        error: 'Cannot delete a slot with active candidate bookings. Please reschedule or cancel candidate bookings first.'
+      };
+    }
+
+    // Delete any cancelled/orphaned bookings for this slot
+    await (supabase.from('rms_interview_bookings' as never).delete() as any).eq('slot_id', slotId);
+
+    // Delete the slot
+    const { error: delErr } = await (supabase.from('rms_interview_slots' as never).delete() as any).eq('id', slotId);
+    if (delErr) {
+      return { success: false, error: delErr.message };
+    }
+    return { success: true, error: null };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Error deleting interview slot' };
+  }
+}
+
+export async function bulkCreateInterviewSlots(payload: {
+  job_posting_id?: string | null;
+  job_posting_ids?: string[];
+  dates: string[];
+  start_time: string;
+  end_time: string;
+  duration_minutes?: number;
+  buffer_minutes?: number;
+  capacity?: number;
+  mode?: string;
+  status?: string;
+  meeting_link?: string;
+}): Promise<{ data: any; error: string | null }> {
+  // Determine target job posting IDs
+  let targetJobIds: string[] = [];
+  if (payload.job_posting_ids && payload.job_posting_ids.length > 0) {
+    targetJobIds = payload.job_posting_ids.filter(Boolean);
+  } else if (payload.job_posting_id && payload.job_posting_id !== 'all' && payload.job_posting_id !== 'pooled') {
+    targetJobIds = [payload.job_posting_id];
+  } else {
+    // If 'all' or empty, fetch all published/active jobs from database so job_posting_id is never NULL
+    const { data: liveJobs } = await supabase
+      .from('rms_job_postings' as never)
+      .select('id')
+      .in('status', ['published', 'live'] as any);
+
+    if (liveJobs && (liveJobs as any[]).length > 0) {
+      targetJobIds = (liveJobs as any[]).map(j => j.id);
+    }
+  }
+
+  if (targetJobIds.length === 0) {
+    return {
+      data: null,
+      error: 'Cannot generate slots: Please select an active Job Role or publish a job posting first.',
+    };
+  }
+
+  const duration = payload.duration_minutes || 20;
+  const buffer = payload.buffer_minutes !== undefined ? payload.buffer_minutes : 10;
+  const capacity = payload.capacity !== undefined ? payload.capacity : 1;
+
+  // Generate slots for each target job posting
+  const slotsToInsert: any[] = [];
+  const [startH, startM] = payload.start_time.split(':').map(Number);
+  const [endH, endM] = payload.end_time.split(':').map(Number);
+  const totalStart = startH * 60 + startM;
+  const totalEnd = endH * 60 + endM;
+  const step = duration + buffer;
+
+  for (const jobId of targetJobIds) {
+    for (const dateStr of payload.dates) {
+      let current = totalStart;
+      while (current + duration <= totalEnd) {
+        const h = Math.floor(current / 60);
+        const m = current % 60;
+        const timeStr = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:00`;
+        slotsToInsert.push({
+          job_posting_id: jobId,
+          slot_date: dateStr,
+          slot_time: timeStr,
+          duration_minutes: duration,
+          capacity: capacity,
+          booked_count: 0,
+          mode: payload.mode || 'online',
+          location_or_link: payload.meeting_link || null,
+          status: payload.status === 'draft' ? 'draft' : 'open',
+        });
+        current += step;
+      }
+    }
+  }
+
+  if (slotsToInsert.length === 0) {
+    return { data: null, error: 'No slots could be generated with the given time range.' };
+  }
+
+  // Insert in chunks of 100 to prevent payload overflow
+  const chunkSize = 100;
+  let totalInserted = 0;
+  for (let i = 0; i < slotsToInsert.length; i += chunkSize) {
+    const chunk = slotsToInsert.slice(i, i + chunkSize);
+    const { error: insertErr } = await supabase
+      .from('rms_interview_slots')
+      .insert(chunk);
+
+    if (insertErr) {
+      return { data: null, error: insertErr.message || 'Failed to insert generated interview slots.' };
+    }
+    totalInserted += chunk.length;
+  }
+
+  return { data: { count: totalInserted }, error: null };
 }
 
 // ── 5. Standardized 100-Mark Evaluation ─────────────────────
@@ -3012,17 +4121,21 @@ export async function getApplicationEvaluations(applicationId: string): Promise<
 // ── 6. Final Selection Decision ─────────────────────────────
 export async function recordFinalSelection(
   applicationId: string,
-  decision: 'selected' | 'rejected' | 'on_hold',
+  decision: 'selected' | 'rejected' | 'wait_list' | 'waitlisted' | 'on_hold',
   remarks: string
 ): Promise<{ data: any; error: string | null }> {
+  const normalizedDecision = decision === 'waitlisted' ? 'wait_list' : decision;
   const { data, error } = await supabase.rpc('rms_record_final_selection', {
     p_application_id: applicationId,
-    p_decision: decision,
+    p_decision: normalizedDecision,
     p_remarks: remarks,
   });
 
   if (error) return { data: null, error: error.message };
   if (data && data.success === false) return { data: null, error: data.error };
+  if (normalizedDecision === 'selected' || normalizedDecision === 'rejected') {
+    dispatchEntityNotifications(applicationId).catch(() => {});
+  }
   return { data, error: null };
 }
 
@@ -3113,17 +4226,21 @@ export async function signProvisionalAppointmentLetter(
   letterId: string,
   legalName: string,
   signatureData: string,
-  otpCode: string
+  otpCode: string,
+  challengeId?: string
 ): Promise<{ data: any; error: string | null }> {
-  const { data, error } = await supabase.rpc('rms_sign_provisional_appointment_letter', {
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+  const { data, error } = await client.rpc('rms_sign_provisional_appointment_letter', {
     p_letter_id: letterId,
     p_legal_name: legalName,
     p_signature_data: signatureData,
     p_otp_code: otpCode,
-  });
+    p_challenge_id: challengeId || null,
+  } as never);
 
   if (error) return { data: null, error: error.message };
-  if (data && data.success === false) return { data: null, error: data.error };
+  if (data && (data as any).success === false) return { data: null, error: (data as any).error };
   return { data, error: null };
 }
 
@@ -3160,6 +4277,9 @@ export async function updateBookingMeetLink(bookingId: string, meetLink: string)
 
   if (error) return { data: null, error: error.message };
   if (data && data.success === false) return { data: null, error: data.error };
+  if ((data as any)?.application_id && meetLink?.trim()) {
+    dispatchEntityNotifications((data as any).application_id).catch(() => {});
+  }
   return { data, error: null };
 }
 
@@ -3172,6 +4292,539 @@ export async function processNotificationBatch(batchSize: number = 20): Promise<
   if (error) return { data: null, error: error.message };
   if (data && data.success === false) return { data: null, error: data.error };
   return { data, error: null };
+}
+
+// ── 11. Re-export Interview Sessions, Calendar & Live Workspace API ──
+export * from './interviewSessionsApi';
+
+// ── 12. Candidate Reschedule & No-Show Portal Helpers ──
+export async function getMyRescheduleRequests(candidateId: string) {
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+  const { data: apps } = await client
+    .from('rms_applications' as never)
+    .select('id')
+    .eq('candidate_id', candidateId);
+  const appIds = (apps ?? []).map((a: { id: string }) => a.id);
+  if (appIds.length === 0) return { data: [], error: null };
+
+  const { data, error } = await client
+    .from('rms_reschedule_requests' as never)
+    .select(`
+      *,
+      requested_slot:rms_interview_slots(id, slot_date, slot_time, mode, location_or_link),
+      current_booking:rms_interview_bookings(id, slot_id, attendance_status, slot:rms_interview_slots(slot_date, slot_time))
+    `)
+    .in('application_id', appIds)
+    .order('created_at', { ascending: false });
+  return { data: (data || []) as any[], error: error ? (error as any).message : null };
+}
+
+export async function getMyNoShowRequests(candidateId: string) {
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+  const { data: apps } = await client
+    .from('rms_applications' as never)
+    .select('id')
+    .eq('candidate_id', candidateId);
+  const appIds = (apps ?? []).map((a: { id: string }) => a.id);
+  if (appIds.length === 0) return { data: [], error: null };
+
+  const { data, error } = await client
+    .from('rms_no_show_requests' as never)
+    .select('*')
+    .in('application_id', appIds)
+    .order('created_at', { ascending: false });
+  return { data: (data || []) as any[], error: error ? (error as any).message : null };
+}
+
+export async function requestCandidateReschedule(
+  bookingId: string,
+  applicationId: string,
+  newSlotId: string,
+  reason: string = ''
+): Promise<{ data: any; error: string | null }> {
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+
+  // 1. Prevent duplicate submissions and concurrent requests
+  try {
+    const { data: existingPending } = await client
+      .from('rms_reschedule_requests' as never)
+      .select('id, status')
+      .eq('application_id', applicationId)
+      .eq('status', 'pending')
+      .maybeSingle();
+
+    if (existingPending) {
+      return { data: null, error: 'A reschedule request is already pending Admin Committee review.' };
+    }
+  } catch (dupCheckErr) {
+    console.warn('[requestCandidateReschedule] Duplicate check error:', dupCheckErr);
+  }
+
+  // 2. Strict Backend Validation: Ownership, target slot capacity, position match, IST future, and same-day submission restriction
+  const [actor, slotLookup, appLookup] = await Promise.all([
+    resolveBookingActorContext(),
+    client
+      .from('rms_interview_slots' as never)
+      .select('id, slot_date, slot_time, job_posting_id, capacity, booked_count, status')
+      .eq('id', newSlotId)
+      .maybeSingle(),
+    client
+      .from('rms_applications' as never)
+      .select('id, candidate_id, job_posting_id, status, submitted_at, candidate:rms_candidate_profiles(id, user_id, mobile)')
+      .eq('id', applicationId)
+      .maybeSingle(),
+  ]);
+
+  if (slotLookup.error || !slotLookup.data) {
+    return { data: null, error: 'Selected interview slot is invalid or no longer exists.' };
+  }
+
+  if (appLookup.data) {
+    const rescheduleValidation = validateApplicationSlotBookingRules({
+      actor,
+      application: appLookup.data as unknown as AuthoritativeApplicationRecord,
+      slot: slotLookup.data as unknown as AuthoritativeSlotRecord,
+    });
+    if (!rescheduleValidation.ok) {
+      return { data: null, error: rescheduleValidation.error.message };
+    }
+  } else {
+    const targetSlot = slotLookup.data as any;
+    if (targetSlot.status !== 'open' || targetSlot.booked_count >= targetSlot.capacity) {
+      return { data: null, error: 'The selected interview slot is full. Please choose another slot.' };
+    }
+    if (isSlotExpiredIST(targetSlot.slot_date, targetSlot.slot_time)) {
+      return { data: null, error: 'Cannot book an expired interview slot. Please select a future time slot.' };
+    }
+    if (targetSlot.job_posting_id && applicationId) {
+      const { data: fallbackApp } = await client
+        .from('rms_applications' as never)
+        .select('id, job_posting_id')
+        .eq('id', applicationId)
+        .maybeSingle();
+      if (fallbackApp && (fallbackApp as any).job_posting_id && (fallbackApp as any).job_posting_id !== targetSlot.job_posting_id) {
+        return { data: null, error: 'Selected slot does not match your applied position.' };
+      }
+    }
+  }
+
+  // 3. Strict Current Booking & 24-Hour Approval Validation
+  let requiresAdminApproval = false;
+  try {
+    const { data: currentBooking } = await client
+      .from('rms_interview_bookings')
+      .select('id, slot_id, attendance_status, reschedule_count, reattempt_reschedule_count, is_reattempt, slot:rms_interview_slots(slot_date, slot_time, duration_minutes)')
+      .eq('id', bookingId)
+      .maybeSingle();
+
+    if (currentBooking) {
+      const curSlot = (currentBooking as any).slot;
+      const configuredDuration = resolveConfiguredInterviewDuration(curSlot);
+      const isPast = isSlotPastGracePeriod(curSlot?.slot_date, curSlot?.slot_time, configuredDuration);
+      if (isPast && (currentBooking as any).attendance_status === 'absent' && !(currentBooking as any).is_reattempt) {
+        return { data: null, error: 'This interview was recorded as absent. Please submit a reattempt appeal.' };
+      }
+
+      // Calculate remaining hours strictly in IST (+05:30)
+      if (curSlot?.slot_date && curSlot?.slot_time) {
+        const timeClean = (curSlot.slot_time || '10:00').slice(0, 5);
+        const dateClean = curSlot.slot_date.split('T')[0];
+        const slotDateTime = new Date(`${dateClean}T${timeClean}:00+05:30`);
+        const hoursRemaining = (slotDateTime.getTime() - Date.now()) / (1000 * 60 * 60);
+
+        const count = currentBooking.reschedule_count || 0;
+        const reattemptCount = Number((currentBooking as any).reattempt_reschedule_count || 0);
+        const isReattempt = Boolean((currentBooking as any).is_reattempt);
+
+        // Independent backend enforcement with separated reattempt counter:
+        // Standard: 1st & 2nd request Self-Service (>= 24h); 3rd+ requires Admin Approval.
+        // Approved No-Show Reattempt: 1 Self-Service reschedule allowed independently.
+        if (hoursRemaining < 24 || (!isReattempt && count >= 2) || (isReattempt && reattemptCount >= 1)) {
+          requiresAdminApproval = true;
+        }
+      }
+    }
+  } catch (curCheckErr) {
+    console.warn('[requestCandidateReschedule] Current booking check warning:', curCheckErr);
+  }
+
+  // If Admin Approval is required (<24h or policy limit reached):
+  // Direct API calls MUST NOT bypass the 24h restriction!
+  // Force into Admin Approval workflow via rms_submit_reschedule_request, preserving existing booking intact.
+  if (requiresAdminApproval) {
+    if (!reason || !reason.trim()) {
+      return {
+        data: null,
+        error: 'A mandatory reason is required for requests submitted within 24 hours of the interview or requiring Committee approval.',
+      };
+    }
+
+    const { data: submitData, error: submitErr } = await client.rpc('rms_submit_reschedule_request', {
+      p_application_id: applicationId,
+      p_requested_slot_id: newSlotId,
+      p_reason: reason.trim(),
+    });
+
+    if (submitErr) return { data: null, error: submitErr.message };
+    if (submitData && submitData.success === false) return { data: null, error: submitData.error };
+    return { data: { ...submitData, pending_approval: true }, error: null };
+  }
+
+  // Call dedicated PostgreSQL RPC: rms_request_reschedule
+  // Performs atomic self-service swap if eligible (< 2 reschedules, >= 24h remaining in IST).
+  // Otherwise routes into pending Admin review without slot swap.
+  try {
+    const { data, error } = await client.rpc('rms_request_reschedule', {
+      p_booking_id: bookingId,
+      p_new_slot_id: newSlotId,
+      p_reason: reason.trim(),
+    });
+
+    if (error) {
+      console.warn('[requestCandidateReschedule] rms_request_reschedule error:', error);
+      return { data: null, error: error.message || 'Failed to reschedule' };
+    }
+
+    if (data) {
+      if (data.success === false) return { data: null, error: data.error || 'Failed to reschedule' };
+      if (data.auto_approved) {
+        dispatchEntityNotifications(applicationId).catch(() => {});
+      }
+      return { data, error: null };
+    }
+  } catch (err: any) {
+    console.warn('[requestCandidateReschedule] rms_request_reschedule exception:', err);
+    return { data: null, error: err.message || 'An unexpected error occurred while requesting reschedule.' };
+  }
+
+  return { data: null, error: 'No response received from reschedule service.' };
+}
+
+export async function submitNoShowReattemptRequest(
+  bookingId: string,
+  reason: string
+): Promise<{ data: any; error: string | null }> {
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+
+  const { data, error } = await client.rpc('rms_submit_no_show_reattempt_request', {
+    p_booking_id: bookingId,
+    p_reason: reason.trim(),
+  });
+
+  if (error) return { data: null, error: error.message };
+  if (data && data.success === false) return { data: null, error: data.error || 'Failed to submit appeal' };
+  return { data, error: null };
+}
+
+// ============================================================
+// HR-Controlled Per-Job Interview Workflow & Screening APIs
+// ============================================================
+
+export async function changeJobRecruitmentMode(
+  jobPostingId: string,
+  newMode: InterviewWorkflowMode,
+  applyScope: 'new_only' | 'new_and_eligible_unprocessed',
+  reasonCodeOrReason: RecruitmentModeSwitchReasonCode | string,
+  remarks?: string,
+  includeInvitedUnbooked = false,
+): Promise<{
+  data: {
+    success: boolean;
+    batch_id?: string;
+    old_mode?: InterviewWorkflowMode;
+    new_mode?: InterviewWorkflowMode;
+    affected_applications?: number;
+    invited_unbooked_migrated?: number;
+    reason_code?: string;
+    reason_label?: string;
+    error?: string;
+  } | null;
+  error: string | null;
+}> {
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session?.user) {
+    return {
+      data: null,
+      error: 'Authentication required: Please sign in with an authorized HR or Admin account before switching recruitment mode.',
+    };
+  }
+
+  const trimmedInput = reasonCodeOrReason?.trim() || '';
+  if (!trimmedInput) {
+    return { data: null, error: 'Please select a mandatory reason before switching interview workflow mode.' };
+  }
+
+  const isCode = isValidRecruitmentModeSwitchReasonCode(trimmedInput);
+  const reasonCode: RecruitmentModeSwitchReasonCode | null = isCode ? trimmedInput : null;
+  const reasonLabel = isCode ? getRecruitmentModeSwitchReasonLabel(trimmedInput) : '';
+  const trimmedRemarks = remarks?.trim() || null;
+
+  if (reasonCode === 'other' && !trimmedRemarks) {
+    return { data: null, error: 'Additional remarks are mandatory when "Other" reason is selected.' };
+  }
+
+  const composedReason = isCode
+    ? (trimmedRemarks ? `${reasonLabel} — ${trimmedRemarks}` : reasonLabel)
+    : trimmedInput;
+
+  const { data, error } = await withTransientFetchRetry(() =>
+    (supabase.rpc as any)('rms_change_job_recruitment_mode', {
+      p_job_posting_id: jobPostingId,
+      p_new_mode: newMode,
+      p_apply_scope: applyScope,
+      p_reason: composedReason,
+      p_reason_code: reasonCode,
+      p_remarks: trimmedRemarks,
+      p_include_invited_unbooked: includeInvitedUnbooked,
+    }),
+  );
+
+  if (error) {
+    return {
+      data: null,
+      error: formatApiNetworkError(error.message, 'Failed to switch recruitment workflow mode'),
+    };
+  }
+  if (data && (data as any).success === false) {
+    return { data: data as any, error: (data as any).error || 'Failed to switch recruitment workflow mode.' };
+  }
+
+  try {
+    const { data: updatedJob } = await getJob(jobPostingId);
+    if (updatedJob) broadcastJobUpdate(updatedJob);
+  } catch {}
+
+  return { data: data as any, error: null };
+}
+
+export async function listJobRecruitmentModeAudit(jobPostingId: string) {
+  const { data, error } = await withTransientFetchRetry(() =>
+    supabase
+      .from('rms_job_recruitment_mode_audit' as never)
+      .select('*')
+      .eq('job_posting_id', jobPostingId)
+      .order('changed_at', { ascending: false }),
+  );
+
+  return { data: (data ?? []) as RmsJobRecruitmentModeAudit[], error };
+}
+
+export async function screenApplication(
+  applicationId: string,
+  action: 'shortlist' | 'on_hold' | 'reject' | 'request_more_info' | 'internal_remark',
+  remarks?: string
+): Promise<{ data: { success: boolean; screening_status?: string; status?: string; error?: string } | null; error: string | null }> {
+  const { data, error } = await (supabase.rpc as any)('rms_screen_application', {
+    p_application_id: applicationId,
+    p_action: action,
+    p_remarks: remarks?.trim() || null,
+  });
+
+  if (error) return { data: null, error: error.message };
+  if (data && (data as any).success === false) {
+    return { data: data as any, error: (data as any).error || 'Screening update failed.' };
+  }
+  if (action === 'shortlist' || action === 'reject') {
+    dispatchEntityNotifications(applicationId).catch(() => {});
+  }
+  return { data: data as any, error: null };
+}
+
+export async function submitMoreInfoResponse(
+  applicationId: string,
+  responseNote: string,
+  additionalData?: Record<string, unknown>
+): Promise<{ data: { success: boolean; screening_status?: string; error?: string } | null; error: string | null }> {
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+
+  const { data, error } = await (client.rpc as any)('rms_submit_more_info_response', {
+    p_application_id: applicationId,
+    p_response_note: responseNote.trim(),
+    p_additional_data: additionalData || null,
+  });
+
+  if (error) return { data: null, error: error.message };
+  if (data && (data as any).success === false) {
+    return { data: data as any, error: (data as any).error || 'Unable to submit clarification response.' };
+  }
+  return { data: data as any, error: null };
+}
+
+export async function sendInterviewInvitation(
+  applicationId: string,
+  notes?: string
+): Promise<{ data: { invitation_id?: string; expires_at?: string | null; status?: string } | null; error: string | null }> {
+  const { data: { session } } = await supabase.auth.getSession();
+  const accessToken = session?.access_token;
+
+  if (!accessToken) {
+    return { data: null, error: 'HR or Admin login session required to dispatch interview invitation.' };
+  }
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const bookingUrl = origin ? `${origin}/candidate/interviews` : undefined;
+
+  const res = await sendInterviewInvitationAction({
+    applicationId,
+    notes,
+    bookingUrl,
+    accessToken,
+  });
+
+  if (!res.success) {
+    return { data: null, error: res.error || 'Failed to deliver interview invitation via WhatsApp.' };
+  }
+
+  return {
+    data: {
+      invitation_id: res.invitation_id,
+      expires_at: res.expires_at ?? null,
+      status: res.invitation_status || 'sent',
+    },
+    error: null,
+  };
+}
+
+export async function listApplicationScreeningLogs(applicationId: string) {
+  const { data, error } = await supabase
+    .from('rms_application_screening_logs' as never)
+    .select('*')
+    .eq('application_id', applicationId)
+    .order('created_at', { ascending: false });
+
+  return { data: (data ?? []) as RmsApplicationScreeningLog[], error };
+}
+
+export async function previewRecruitmentModeMigration(
+  jobPostingId: string,
+  targetMode: InterviewWorkflowMode,
+) {
+  const { data, error } = await (supabase.rpc as any)('rms_preview_recruitment_mode_migration', {
+    p_job_posting_id: jobPostingId,
+    p_new_mode: targetMode,
+  });
+  if (error) return { data: null, error: error.message };
+  if (data && data.success === false) return { data: null, error: data.error || 'Preview failed.' };
+  return { data, error: null };
+}
+
+export async function switchCandidateWorkflowMode(
+  applicationId: string,
+  newMode: InterviewWorkflowMode,
+  reason: string,
+  invitationHandling: 'keep' | 'revoke' = 'keep',
+) {
+  const { data, error } = await (supabase.rpc as any)('rms_switch_candidate_workflow_mode', {
+    p_application_id: applicationId,
+    p_new_mode: newMode,
+    p_reason: reason.trim(),
+    p_invitation_handling: invitationHandling,
+  });
+  if (error) return { data: null, error: error.message };
+  if (data && data.success === false) return { data: null, error: data.error || 'Workflow override failed.' };
+  return { data, error: null };
+}
+
+export async function grantApplicationFeeWaiver(
+  applicationId: string,
+  paymentType: 'application_fee' | 'onboarding_fee',
+  reason: string,
+) {
+  const { data, error } = await (supabase.rpc as any)('rms_grant_fee_waiver', {
+    p_application_id: applicationId,
+    p_payment_type: paymentType,
+    p_reason: reason.trim(),
+  });
+  if (error) return { data: null, error: error.message };
+  if (data && data.success === false) return { data: null, error: data.error || 'Fee waiver failed.' };
+  return { data, error: null };
+}
+
+export async function adminReassignInterviewSlot(
+  bookingId: string,
+  newSlotId: string,
+  reason: string,
+) {
+  const { data, error } = await (supabase.rpc as any)('rms_admin_reassign_slot', {
+    p_booking_id: bookingId,
+    p_new_slot_id: newSlotId,
+    p_reason: reason.trim(),
+  });
+  if (error) return { data: null, error: error.message };
+  if (data && data.success === false) return { data: null, error: data.error || 'Slot reassignment failed.' };
+  if ((data as any)?.application_id) {
+    dispatchEntityNotifications((data as any).application_id).catch(() => {});
+  }
+  return { data, error: null };
+}
+
+export async function listApplicationInterviewInvitations(applicationId: string) {
+  const { data, error } = await supabase
+    .from('rms_interview_invitations' as never)
+    .select('*')
+    .eq('application_id', applicationId)
+    .order('created_at', { ascending: false });
+
+  return { data: (data ?? []) as RmsInterviewInvitation[], error };
+}
+
+export async function listMyNotifications(limit = 50): Promise<{ data: Notification[]; error: string | null }> {
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const activeSession = candidateSession || (await supabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+
+  if (!activeSession?.user?.id) {
+    return { data: [], error: null };
+  }
+
+  const { data, error } = await client
+    .from('notifications' as never)
+    .select('*')
+    .eq('user_id', activeSession.user.id)
+    .order('created_at', { ascending: false })
+    .limit(limit);
+
+  if (error) {
+    return { data: [], error: error.message };
+  }
+  return { data: (data ?? []) as Notification[], error: null };
+}
+
+export async function markCandidateNotificationRead(notificationId: string): Promise<{ error: string | null }> {
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const activeSession = candidateSession || (await supabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+
+  if (!activeSession?.user?.id) return { error: null };
+
+  const { error } = await client
+    .from('notifications' as never)
+    .update({ is_read: true } as never)
+    .eq('id', notificationId)
+    .eq('user_id', activeSession.user.id);
+
+  return { error: error ? error.message : null };
+}
+
+export async function markAllCandidateNotificationsRead(): Promise<{ error: string | null }> {
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const activeSession = candidateSession || (await supabase.auth.getSession()).data.session;
+  const client = candidateSession ? candidateSupabase : supabase;
+
+  if (!activeSession?.user?.id) return { error: null };
+
+  const { error } = await client
+    .from('notifications' as never)
+    .update({ is_read: true } as never)
+    .eq('user_id', activeSession.user.id)
+    .eq('is_read', false);
+
+  return { error: error ? error.message : null };
 }
 
 

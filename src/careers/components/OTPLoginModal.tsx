@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Phone, MessageSquare, ArrowRight, RefreshCw, X, CheckCircle, Shield, AlertTriangle } from 'lucide-react';
+import { Phone, ArrowRight, RefreshCw, X, CheckCircle, Shield } from 'lucide-react';
 import { useCandidateAuth } from '../lib/CandidateAuthContext';
 import { normalizeMobileNumber } from '../../lib/utils';
 import { isDummyOtpMode, verifyDummyOtp, DUMMY_OTP_CODE } from '../lib/dummyOtp';
@@ -25,7 +25,6 @@ export default function OTPLoginModal({ isOpen, onClose, onSuccess, title, subti
   const [resendTimer, setResendTimer] = useState(0);
   const [sentSuccess, setSentSuccess] = useState(false);
   const otpRefs = useRef<(HTMLInputElement | null)[]>([]);
-  const generatedOtpRef = useRef('');
 
   const dummyActive = isDummyOtpMode();
 
@@ -120,6 +119,22 @@ export default function OTPLoginModal({ isOpen, onClose, onSuccess, title, subti
       }
 
       const cleanMobile = normalizeMobileNumber(mobile);
+
+      // Attempt Staging dummy login to establish authoritative Supabase authenticated session
+      try {
+        const { candidateSupabase } = await import('../../lib/supabase/client');
+        const { data: loginData } = await (candidateSupabase.rpc as any)('rms_staging_dummy_otp_login', {
+          p_mobile: cleanMobile,
+          p_token: token,
+        });
+        if (loginData?.email && loginData?.password) {
+          await candidateSupabase.auth.signInWithPassword({
+            email: loginData.email,
+            password: loginData.password,
+          });
+        }
+      } catch {}
+
       setVerifiedMobile(cleanMobile);
 
       console.log(`[LOCAL TEST MODE] Test OTP ${DUMMY_OTP_CODE} successfully verified for +91${cleanMobile}. Simulating WELCOME RECRUITMENT PORTAL flow.`);
@@ -327,7 +342,7 @@ export default function OTPLoginModal({ isOpen, onClose, onSuccess, title, subti
                       <label className="block text-sm font-semibold text-primary-800 mb-3">
                         Enter 6-digit OTP
                       </label>
-                      <div className="flex gap-2 justify-center" onPaste={handleOtpPaste}>
+                      <div className="flex gap-2 sm:gap-2.5 justify-center mx-auto max-w-xs" onPaste={handleOtpPaste}>
                         {otp.map((digit, i) => (
                           <input
                             key={i}
@@ -338,7 +353,7 @@ export default function OTPLoginModal({ isOpen, onClose, onSuccess, title, subti
                             value={digit}
                             onChange={e => handleOtpChange(i, e.target.value)}
                             onKeyDown={e => handleOtpKeyDown(i, e)}
-                            className={`w-12 h-14 text-center text-xl font-bold border-2 rounded-xl transition-all focus:outline-none ${
+                            className={`w-10 sm:w-11 h-12 sm:h-13 text-center text-xl font-bold border-2 rounded-xl transition-all focus:outline-none ${
                               digit
                                 ? 'border-primary-600 bg-primary-50 text-primary-900'
                                 : 'border-primary-200 focus:border-primary-500'

@@ -17,6 +17,7 @@ import {
 import { upsertCandidateProfile } from '../../lib/api';
 import type { MasterProfileFormData } from '../types';
 import { calculateAgeWithMonths, getLocalTodayIso } from '../utils/verhoeff';
+import { isSyntheticCandidateName } from '../CandidateApplyWizard';
 
 interface Step1CreateProfileProps {
   data: MasterProfileFormData;
@@ -91,7 +92,7 @@ export default function Step1CreateProfile({
     switch (field) {
       case 'fullName': {
         const trimmed = (value || '').trim();
-        if (!trimmed) {
+        if (!trimmed || isSyntheticCandidateName(trimmed)) {
           return 'Full name is required. Must match name on Aadhaar Card.';
         }
         if (/[\u0900-\u097F]/.test(trimmed)) {
@@ -137,11 +138,11 @@ export default function Step1CreateProfile({
       }
 
       case 'gender': {
-        const trimmed = (value || '').trim();
+        const trimmed = (value || '').trim().toLowerCase();
         if (!trimmed) {
           return 'Please select your gender.';
         }
-        const validGenders = ['Male', 'Female', 'Transgender', 'male', 'female', 'other'];
+        const validGenders = ['male', 'female', 'other', 'transgender', 'prefer_not_to_say'];
         if (!validGenders.includes(trimmed)) {
           return 'Please select a valid gender option.';
         }
@@ -429,6 +430,12 @@ export default function Step1CreateProfile({
         : 'border border-slate-300 bg-white text-[#102a43] focus:ring-2 focus:ring-[#102a43]/20 focus:border-[#102a43]'
     }`;
 
+  const currentGender = (data.gender || '').toLowerCase();
+  const selectedGenderValue =
+    currentGender === 'male' ? 'male' :
+    currentGender === 'female' ? 'female' :
+    (currentGender === 'other' || currentGender === 'transgender') ? 'other' : '';
+
   return (
     <>
       <form onSubmit={handleFormSubmit} noValidate className="space-y-6">
@@ -491,7 +498,7 @@ export default function Step1CreateProfile({
                 ref={fieldRefs.fullName}
                 type="text"
                 placeholder="E.G. RAMESH SAKHARAM PATIL"
-                value={data.fullName || ''}
+                value={!isSyntheticCandidateName(data.fullName) ? data.fullName : ''}
                 onChange={e => handleFieldChange('fullName', e.target.value)}
                 aria-invalid={Boolean(errors.fullName)}
                 aria-describedby={errors.fullName ? 'fullName-error' : 'fullName-hint'}
@@ -557,16 +564,16 @@ export default function Step1CreateProfile({
               <select
                 id="field-gender"
                 ref={fieldRefs.gender}
-                value={data.gender || ''}
+                value={selectedGenderValue}
                 onChange={e => handleFieldChange('gender', e.target.value)}
                 aria-invalid={Boolean(errors.gender)}
                 aria-describedby={errors.gender ? 'gender-error' : 'gender-hint'}
                 className={`${getFieldClass(Boolean(errors.gender))} cursor-pointer`}
               >
                 <option value="">-- Select Gender --</option>
-                <option value="Male">Male</option>
-                <option value="Female">Female</option>
-                <option value="Transgender">Transgender</option>
+                <option value="male">Male</option>
+                <option value="female">Female</option>
+                <option value="other">Transgender</option>
               </select>
               {errors.gender ? (
                 <p id="gender-error" className="mt-1 text-[11px] text-red-600 flex items-center gap-1 font-medium">

@@ -5,11 +5,16 @@
  * along with post-submission WhatsApp notification and CRM synchronization.
  */
 
-import { supabase } from '../../lib/supabase/client';
-import { sendApplicationSubmittedTemplate } from '../../services/whatsappService';
-import { createApplication, upsertCandidateProfile } from '../lib/api';
+import { supabase, candidateSupabase } from '../../lib/supabase/client';
+import {
+  sendApplicationSubmittedTemplate,
+  sendApplicationUnderReviewTemplate,
+  dispatchEntityNotifications,
+} from '../../services/whatsappService';
+import { createApplication, upsertCandidateProfile, resolveCandidateApplication } from '../lib/api';
 import { isDummyOtpMode } from '../lib/dummyOtp';
 import { maskAadhaar } from './utils/verhoeff';
+import { getTalukasForDistrict } from '../../data/maharashtraGeography';
 import type { MasterProfileFormData, JobSpecificFormData, PortalStep, FinalDeclarationData } from './types';
 import type { RmsJobPosting } from '../lib/types';
 
@@ -46,6 +51,7 @@ export async function submitCandidateApplication({
   declarationText,
   declarationData,
 }: SubmitCandidateApplicationParams): Promise<SubmissionResult> {
+  // Declared once at function entry to prevent Temporal Dead Zone (TDZ) in inner blocks
   const nowIso = new Date().toISOString();
   if (declarationData) {
     if (!declarationData.statutory_declaration_accepted || !declarationData.final_acknowledgement_accepted) {
@@ -81,16 +87,170 @@ export async function submitCandidateApplication({
   const isFree = Number(job.application_fee_amount ?? 0) === 0;
   const targetStatus = isFree ? 'submitted' : 'payment_pending';
 
+  // Strict Submission Validation: Enforce location preference rules
+  const multLocConfig = job.multiple_locations_config || job.vacancy_allocations?.multiple_locations_config;
+  const isMultipleLocEnabled = Boolean(multLocConfig?.enabled);
+  const maxAllowedDistricts = Math.min(3, Math.max(1, Number(multLocConfig?.maxDistricts || 3)));
+  const maxAllowedTalukas = Math.min(2, Math.max(1, Number(multLocConfig?.maxTalukasPerDistrict || 2)));
+  const isDistrictRecruitment = job.posting_level === 'District-wise' ||
+    job.vacancy_allocations?.posting_level === 'District-wise' ||
+    job.vacancy_level === 'district' ||
+    job.vacancy_allocations?.vacancy_level === 'district';
+
+  if (Array.isArray(jobSpecific.preferredDistricts) && jobSpecific.preferredDistricts.length > 0) {
+    if (!isMultipleLocEnabled && jobSpecific.preferredDistricts.length > 1) {
+      return {
+        success: false,
+        applicationId: '',
+        applicationNumber: '',
+        status: '',
+        submittedAt: null,
+        alreadySubmitted: false,
+        error: 'Multiple preferred posting locations are not permitted for this position.',
+      };
+    }
+    if (isMultipleLocEnabled && jobSpecific.preferredDistricts.length > maxAllowedDistricts) {
+      return {
+        success: false,
+        applicationId: '',
+        applicationNumber: '',
+        status: '',
+        submittedAt: null,
+        alreadySubmitted: false,
+        error: `A maximum of ${maxAllowedDistricts} preferred districts may be selected.`,
+      };
+    }
+
+    // Check duplicate districts
+    const distNames = jobSpecific.preferredDistricts.map(d => d.district?.trim().toLowerCase()).filter(Boolean);
+    const uniqueDistNames = new Set(distNames);
+    if (uniqueDistNames.size !== distNames.length) {
+      return {
+        success: false,
+        applicationId: '',
+        applicationNumber: '',
+        status: '',
+        submittedAt: null,
+        alreadySubmitted: false,
+        error: 'Duplicate preferred districts are not permitted.',
+      };
+    }
+
+    for (const distCard of jobSpecific.preferredDistricts) {
+      if (isDistrictRecruitment && Array.isArray(distCard.talukas) && distCard.talukas.length > 0) {
+        return {
+          success: false,
+          applicationId: '',
+          applicationNumber: '',
+          status: '',
+          submittedAt: null,
+          alreadySubmitted: false,
+          error: 'Taluka selection is not permitted for District-level positions.',
+        };
+      }
+      if (!isDistrictRecruitment && Array.isArray(distCard.talukas)) {
+        if (distCard.talukas.length > maxAllowedTalukas) {
+          return {
+            success: false,
+            applicationId: '',
+            applicationNumber: '',
+            status: '',
+            submittedAt: null,
+            alreadySubmitted: false,
+            error: `A maximum of ${maxAllowedTalukas} preferred talukas may be selected per district.`,
+          };
+        }
+
+        // Check duplicate talukas within same district
+        const talukaNames = distCard.talukas.map(t => t?.trim().toLowerCase()).filter(Boolean);
+        const uniqueTalukas = new Set(talukaNames);
+        if (uniqueTalukas.size !== talukaNames.length) {
+          return {
+            success: false,
+            applicationId: '',
+            applicationNumber: '',
+            status: '',
+            submittedAt: null,
+            alreadySubmitted: false,
+            error: `Duplicate talukas are not permitted under district "${distCard.district}".`,
+          };
+        }
+
+        // Validate that every selected taluka belongs to its selected district
+        if (distCard.district) {
+          const validTalukas = getTalukasForDistrict(distCard.district);
+          for (const t of distCard.talukas) {
+            if (t && validTalukas.length > 0 && !validTalukas.includes(t)) {
+              return {
+                success: false,
+                applicationId: '',
+                applicationNumber: '',
+                status: '',
+                submittedAt: null,
+                alreadySubmitted: false,
+                error: `Taluka "${t}" does not belong to selected district "${distCard.district}".`,
+              };
+            }
+          }
+        }
+      }
+    }
+  }
+
   const safeMasterProfile: MasterProfileFormData = {
     ...masterProfile,
     aadhaarNumber: masterProfile.aadhaarNumber ? maskAadhaar(masterProfile.aadhaarNumber) : undefined,
   };
 
-  // Local Dummy Mode: Safe simulation for frontend test harness
+  // Authoritative Database Pre-Resolution: Check if an active NON-DRAFT application already exists in PostgreSQL
+  const cleanMobile = masterProfile.mobile?.trim().replace(/\D/g, '').slice(-10);
+  if (cleanMobile && cleanMobile.length === 10 && job?.id) {
+    try {
+      const resolved = await resolveCandidateApplication(job.id, cleanMobile);
+      if (
+        resolved?.data?.id &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(resolved.data.id) &&
+        resolved.data.status &&
+        resolved.data.status !== 'draft'
+      ) {
+        return {
+          success: true,
+          applicationId: resolved.data.id,
+          applicationNumber: resolved.data.application_number,
+          status: resolved.data.status || targetStatus,
+          submittedAt: resolved.data.submitted_at || nowIso,
+          alreadySubmitted: true,
+        };
+      }
+    } catch {}
+  }
+
+  // Local Dummy Mode: Safe simulation only when offline/unconnected
   if (isDummyOtpMode() && (userId.startsWith('dummy-') || (masterProfile.mobile && userId.includes(masterProfile.mobile)))) {
+    // Attempt live resolution one more time before generating test fallback (ignore unsubmitted drafts)
+    if (cleanMobile && job?.id) {
+      try {
+        const resolved = await resolveCandidateApplication(job.id, cleanMobile);
+        if (
+          resolved?.data?.id &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(resolved.data.id) &&
+          resolved.data.status &&
+          resolved.data.status !== 'draft'
+        ) {
+          return {
+            success: true,
+            applicationId: resolved.data.id,
+            applicationNumber: resolved.data.application_number,
+            status: resolved.data.status || targetStatus,
+            submittedAt: resolved.data.submitted_at || nowIso,
+            alreadySubmitted: true,
+          };
+        }
+      } catch {}
+    }
+
     const dummyAppNum = `ABF-APP-TEST-${Math.floor(100000 + Math.random() * 900000)}`;
     const dummyAppId = `dummy-app-${Date.now()}`;
-    const nowIso = new Date().toISOString();
 
     if (typeof window !== 'undefined') {
       try {
@@ -123,12 +283,14 @@ export async function submitCandidateApplication({
     };
   }
 
-  // 1. Primary Engine: Invoke atomic PostgreSQL RPC
+  // 1. Primary Engine: Invoke atomic PostgreSQL RPC using authenticated candidate session
   let rpcSuccess = false;
   let rpcResult: any = null;
+  const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+  const portalClient = candidateSession ? candidateSupabase : supabase;
 
   try {
-    const { data, error } = await (supabase.rpc as any)('rms_submit_application', {
+    const { data, error } = await (portalClient.rpc as any)('rms_submit_application', {
       p_job_posting_id: job.id,
       p_preferred_district: jobSpecific.preferredDistrict,
       p_preferred_taluka: jobSpecific.preferredTaluka || null,
@@ -168,11 +330,18 @@ export async function submitCandidateApplication({
     finalAlreadySubmitted = !!rpcResult.already_submitted;
   } else {
     // 2. Resilient Fallback Engine: Standard Supabase table transactions
+    const rawSubmitGender = (masterProfile.gender || '').toLowerCase();
+    const normalizedSubmitGender =
+      rawSubmitGender === 'male' ? 'male' :
+      rawSubmitGender === 'female' ? 'female' :
+      (rawSubmitGender === 'other' || rawSubmitGender === 'transgender') ? 'other' :
+      rawSubmitGender === 'prefer_not_to_say' ? 'prefer_not_to_say' : null;
+
     const { data: profData } = await upsertCandidateProfile({
       user_id: userId,
       full_name: masterProfile.fullName,
       date_of_birth: masterProfile.dateOfBirth,
-      gender: masterProfile.gender as any,
+      gender: normalizedSubmitGender as any,
       mobile: masterProfile.mobile,
       emergency_mobile: masterProfile.alternateMobile || null,
       email: masterProfile.email || null,
@@ -271,21 +440,47 @@ export async function submitCandidateApplication({
   // 3. Post-Submission Integrations (Non-blocking)
   const mobile = masterProfile.mobile?.trim();
 
-  // WhatsApp Notification Dispatch (free jobs upon registration)
-  if (isFree && mobile && !finalAlreadySubmitted) {
-    sendApplicationSubmittedTemplate(
-      mobile,
-      masterProfile.fullName || 'Candidate',
-      job.title,
-      finalAppNumber
-    )
-      .then(res => {
-        response.whatsappSent = res.success;
-      })
-      .catch(err => {
-        console.warn('[Portal API] WhatsApp dispatch deferred/failed:', err);
-        response.whatsappSent = false;
-      });
+  // WhatsApp Notification Dispatch (ALL applications — Free and Paid — Mode A & Mode B)
+  if (!finalAlreadySubmitted) {
+    if (rpcSuccess && finalAppId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(finalAppId)) {
+      dispatchEntityNotifications(finalAppId)
+        .then(res => {
+          response.whatsappSent = res.success;
+        })
+        .catch(err => {
+          console.warn('[Portal API] Entity WhatsApp dispatch deferred/failed:', err);
+          response.whatsappSent = false;
+        });
+    } else if (mobile) {
+      const appIdKey = finalAppId ? `01_mode_ab_application_receive:${finalAppId}` : undefined;
+      sendApplicationSubmittedTemplate(
+        mobile,
+        masterProfile.fullName || 'Candidate',
+        job.title,
+        finalAppNumber,
+        job.department || 'MAHA-AGRI',
+        finalSubmittedAt || undefined,
+        appIdKey,
+        finalAppId || undefined,
+      )
+        .then(res => {
+          response.whatsappSent = res.success;
+          if (isFree && finalStatus === 'submitted' && (job.interview_workflow_mode ?? 'hr_screening') === 'hr_screening') {
+            return sendApplicationUnderReviewTemplate(
+              mobile,
+              masterProfile.fullName || 'Candidate',
+              job.title,
+              finalAppNumber,
+              finalAppId ? `02_mode_b_application_under_review:${finalAppId}` : undefined,
+            );
+          }
+          return undefined;
+        })
+        .catch(err => {
+          console.warn('[Portal API] WhatsApp dispatch deferred/failed:', err);
+          response.whatsappSent = false;
+        });
+    }
   }
 
   // CRM Lead Sync
@@ -387,12 +582,19 @@ export async function saveCandidateDraft({
     // 1. Ensure master profile is persisted with a valid rms_candidate_profiles record
     const fallbackMobile = typeof window !== 'undefined' ? localStorage.getItem('maha_verified_mobile') : null;
     const targetMobile = masterProfile.mobile || fallbackMobile;
+    const rawDraftGender = (masterProfile.gender || '').toLowerCase();
+    const normalizedDraftGender =
+      rawDraftGender === 'male' ? 'male' :
+      rawDraftGender === 'female' ? 'female' :
+      (rawDraftGender === 'other' || rawDraftGender === 'transgender') ? 'other' :
+      rawDraftGender === 'prefer_not_to_say' ? 'prefer_not_to_say' : null;
+
     if (masterProfile.fullName || targetMobile) {
       const { data: profData } = await upsertCandidateProfile({
         user_id: userId,
         full_name: masterProfile.fullName || 'Candidate',
         date_of_birth: masterProfile.dateOfBirth || null,
-        gender: (masterProfile.gender as any) || null,
+        gender: normalizedDraftGender as any,
         mobile: targetMobile || '0000000000',
         emergency_mobile: masterProfile.alternateMobile || null,
         email: masterProfile.email || null,
@@ -485,13 +687,14 @@ export async function loadCandidateDraft(
 
   // 2. Query authoritative draft from rms_applications
   try {
-    const { data: existingApp, error } = await supabase
+    const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
+    const draftClient = candidateSession ? candidateSupabase : supabase;
+    const { data: existingApp, error } = await draftClient
       .from('rms_applications' as never)
       .select('*')
       .eq('candidate_id', candidateId)
       .eq('job_posting_id', jobId)
       .eq('status', 'draft')
-      .or('is_trashed.is.null,is_trashed.eq.false')
       .maybeSingle();
 
     if (error) {
