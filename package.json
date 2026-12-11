@@ -12,11 +12,7 @@
     "test:unit": "node scripts/run-careers-unit-tests.mjs",
     "test:e2e": "playwright test",
     "export:evidence": "node scripts/export_evidence.mjs",
-    "verify:all": "node scripts/verify_all.mjs",
-    "orchestrator:cli": "node orchestrator/cli.mjs",
-    "orchestrator:mcp": "node orchestrator/mcp-server.js",
-    "orchestrator:test-mcp": "node orchestrator/test-mcp-client.mjs",
-    "orchestrator:demo": "node orchestrator/run-demo-task.mjs"
+    "verify:all": "node scripts/verify_all.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.57.4",
