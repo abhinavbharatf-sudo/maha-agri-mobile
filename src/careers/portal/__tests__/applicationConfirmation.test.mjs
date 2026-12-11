@@ -87,7 +87,11 @@ test('MAHA-AGRI Careers – Final Application Submission Success Page UI/UX Suit
   });
 
   // ── 4. Vertical Stepper & Scenario A (Fee > 0 and Unpaid) ──────────────────
-  await t.test('4. Vertical Selection Journey renders dynamic steps and Scenario A payment gate with Razorpay checkout', () => {
+  await t.test('4. Vertical Selection Journey renders dynamic steps and Scenario A payment gate with Cashfree checkout', () => {
+    const cashfreeHelperSource = readFileSync(
+      new URL('../../lib/cashfreeCheckout.ts', import.meta.url),
+      'utf8'
+    );
     assert.match(sectionSource, /Your Selection Journey/, 'Must render "Your Selection Journey" heading');
     assert.match(
       sectionSource,
@@ -100,7 +104,8 @@ test('MAHA-AGRI Careers – Final Application Submission Success Page UI/UX Suit
     assert.match(sectionSource, /Proceed to Payment/, 'Must render Proceed to Payment primary action');
     assert.match(sectionSource, /bg-\[#16a34a\]/, 'Primary action CTA must use government emerald green (#16a34a)');
     assert.match(step4Source, /\/api\/v1\/integration\/rms\/payment\/orders/, 'Must call backend order endpoint');
-    assert.match(step4Source, /\/api\/v1\/integration\/rms\/payment\/verify/, 'Must call backend verification endpoint');
+    assert.match(step4Source, /executeRmsOrderCheckout/, 'Must delegate checkout & verification to shared Cashfree helper');
+    assert.match(cashfreeHelperSource, /\/api\/v1\/integration\/rms\/payment\/verify/, 'Must call backend verification endpoint');
   });
 
   // ── 5. Slot Booking CTA & Confirmed Interview Replacement ──────────────────

@@ -31,6 +31,7 @@ import {
   resolveCandidateApplication,
   getCandidatePaymentAuthHeaders,
 } from '../../lib/api';
+import { buildCashfreeReturnUrl, executeRmsOrderCheckout } from '../../lib/cashfreeCheckout';
 import {
   filterEligibleInterviewSlotsForApplication,
   formatISTCalendarDateLabel,
@@ -74,21 +75,6 @@ function formatDatePillParts(dateStr: string): { weekday: string; dayNum: string
       year: 'numeric',
     }),
   };
-}
-
-function loadRazorpayScript(): Promise<boolean> {
-  return new Promise(resolve => {
-    if (typeof window !== 'undefined' && (window as any).Razorpay) {
-      resolve(true);
-      return;
-    }
-    const script = document.createElement('script');
-    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-    script.async = true;
-    script.onload = () => resolve(true);
-    script.onerror = () => resolve(false);
-    document.body.appendChild(script);
-  });
 }
 
 export interface Step4ConfirmationProps {
@@ -300,9 +286,10 @@ export default function Step4Confirmation({
         hour12: true,
       });
 
-  // ── Razorpay Payment Gateway Integration ────────────────────────────────────
+  // ── Cashfree Payment Gateway Integration ────────────────────────────────────
   const handleProceedToPayment = async () => {
     if (paymentProcessing) return;
+    const targetAppId = activeAppId || applicationId;
     setPaymentProcessing(true);
     setPaymentError(null);
 
@@ -317,12 +304,13 @@ export default function Step4Confirmation({
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
-          applicationId,
+          applicationId: targetAppId,
           candidateId: profile?.id,
           customerName: profile?.full_name || '',
           customerPhone: profile?.mobile || '',
           customerEmail: profile?.email || '',
           paymentType: 'application_fee',
+          returnUrl: buildCashfreeReturnUrl('/candidate/payments', targetAppId, 'application_fee'),
         }),
       });
 
@@ -332,77 +320,33 @@ export default function Step4Confirmation({
         throw new Error(orderData.message || 'Payment gateway service is currently unavailable. You may retry here or from Candidate Dashboard.');
       }
 
-      // 2. Load Razorpay Checkout SDK
-      const sdkReady = await loadRazorpayScript();
-      if (!sdkReady) {
-        throw new Error('Could not load payment checkout script. Please check your internet connection and try again.');
-      }
-
-      // 3. Launch Checkout Modal
-      const rzpOptions = {
-        key: orderData.keyId,
-        amount: Math.round(orderData.amount * 100),
-        currency: orderData.currency || 'INR',
-        name: 'MAHA-AGRI Recruitment Platform',
+      // 2. Launch Cashfree Checkout & verify authoritatively on backend
+      const outcome = await executeRmsOrderCheckout({
+        apiBaseUrl: API_BASE_URL,
+        orderData,
+        applicationId: targetAppId,
+        candidateId: profile?.id,
+        paymentType: 'application_fee',
         description: `Application Fee - ${job.title}`,
-        order_id: orderData.orderId,
         prefill: {
           name: profile?.full_name || '',
           contact: profile?.mobile || '',
           email: profile?.email || '',
         },
-        theme: { color: '#16a34a' },
-        handler: async (response: { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }) => {
-          setPaymentProcessing(true);
-          try {
-            // Authoritative server-side signature verification
-            const freshAuthHeaders = await getCandidatePaymentAuthHeaders();
-            const verifyRes = await fetch(`${API_BASE_URL}/api/v1/integration/rms/payment/verify`, {
-              method: 'POST',
-              headers: freshAuthHeaders,
-              body: JSON.stringify({
-                applicationId,
-                candidateId: profile?.id,
-                orderId: response.razorpay_order_id,
-                paymentId: response.razorpay_payment_id,
-                signature: response.razorpay_signature,
-                paymentType: 'application_fee',
-              }),
-            });
-
-            const verifyData = await verifyRes.json().catch(() => ({}));
-
-            if (verifyRes.ok && verifyData.success) {
-              setIsPaymentVerified(true);
-              setCurrentStatus('payment_successful');
-              setPaymentError(null);
-              await refreshApplicationState();
-            } else {
-              setPaymentError(verifyData.message || 'Payment signature verification failed. Please contact support.');
-            }
-          } catch (verifyErr: any) {
-            setPaymentError(`Network verification error: ${verifyErr.message}`);
-          } finally {
-            setPaymentProcessing(false);
-          }
-        },
-        modal: {
-          ondismiss: () => {
-            setPaymentProcessing(false);
-          },
-        },
-      };
-
-      const rzp = new (window as any).Razorpay(rzpOptions);
-      rzp.on('payment.failed', (failResp: any) => {
-        setPaymentProcessing(false);
-        setPaymentError(`Payment failed: ${failResp.error?.description || 'Transaction declined by bank.'}`);
+        themeColor: '#16a34a',
       });
 
-      rzp.open();
+      if (outcome.status === 'redirecting') return;
+      if (outcome.status === 'verified') {
+        setIsPaymentVerified(true);
+        setCurrentStatus('payment_successful');
+        setPaymentError(null);
+        await refreshApplicationState();
+      }
     } catch (err: any) {
-      setPaymentProcessing(false);
       setPaymentError(err.message || 'Could not initiate payment. Please try again or proceed to Payments from Dashboard.');
+    } finally {
+      setPaymentProcessing(false);
     }
   };
 

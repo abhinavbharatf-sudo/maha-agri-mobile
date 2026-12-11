@@ -1660,7 +1660,7 @@ export async function initiateApplicationPayment(
 export async function initiateApplicationPayment(
   applicationId: string,
   amountOrPaymentType: number | 'application_fee' | 'onboarding_fee' = 'application_fee',
-  gateway: 'razorpay' | 'cashfree' | 'manual' = 'razorpay',
+  gateway: 'razorpay' | 'cashfree' | 'manual' = 'cashfree',
   feeLabel?: string,
 ): Promise<{ data: RmsPayment | null; error: string | null }> {
   const candidateSession = (await candidateSupabase.auth.getSession()).data.session;

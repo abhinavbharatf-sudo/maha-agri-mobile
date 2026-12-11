@@ -36,7 +36,9 @@ test('SupabaseJwtAuthGuard validates HS256 timingSafeEqual signatures and exp cl
   assert.ok(guardSrc.includes('!payload.sub'));
 });
 
-test('RmsPaymentService rejects sandbox fallbacks, sig_test bypasses, and unauthenticated requests', () => {
+test('RmsPaymentService rejects sandbox fallbacks, sig_test bypasses, supports Cashfree HMAC/PG verify, and enforces ownership', () => {
+  const cashfreeAdapterSrc = readRel('backend/src/modules/integration/adapters/payment/cashfree-payment.adapter.ts');
+  const checkoutHelperSrc = readRel('src/careers/lib/cashfreeCheckout.ts');
   assert.ok(!serviceSrc.includes('sandbox_secret_key'));
   assert.ok(!serviceSrc.includes('rzp_test_sandbox_key'));
   assert.ok(!serviceSrc.includes('RAZORPAY_SANDBOX_BYPASS'));
@@ -44,6 +46,12 @@ test('RmsPaymentService rejects sandbox fallbacks, sig_test bypasses, and unauth
   assert.ok(!serviceSrc.includes('authoritativeFee = 500'));
   assert.ok(serviceSrc.includes('crypto.timingSafeEqual'));
   assert.ok(serviceSrc.includes('row.candidate_user_id !== params.authUserId'));
+  assert.ok(serviceSrc.includes('allowVariableAmount: true'));
+  assert.ok(serviceSrc.includes("x-webhook-signature"));
+  assert.ok(cashfreeAdapterSrc.includes('FIXED_EDP_FEE_INR = 2068'));
+  assert.ok(cashfreeAdapterSrc.includes('params.allowVariableAmount === true'));
+  assert.ok(checkoutHelperSrc.includes('getCandidatePaymentAuthHeaders'));
+  assert.ok(checkoutHelperSrc.includes('!authHeaders.Authorization'));
 });
 
 test('All Careers frontend payment callers attach JWT Authorization Bearer headers via getCandidatePaymentAuthHeaders', () => {

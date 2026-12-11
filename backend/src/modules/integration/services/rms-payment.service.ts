@@ -1,6 +1,6 @@
 // ============================================================================
 // MAHA-AGRI Government Digital Operations Platform
-// Integration 2: RMS Careers Razorpay Online Payment Service
+// Integration 2: RMS Careers Online Payment Service (Cashfree Primary / Razorpay Legacy)
 // Authoritative pricing from public.rms_job_postings, JWT ownership checks,
 // strict timingSafeEqual signatures, and persistent idempotent webhooks
 // ============================================================================
@@ -17,10 +17,12 @@ import {
 } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { RazorpayPaymentAdapter } from '../adapters/payment/razorpay-payment.adapter';
+import { CashfreePaymentAdapter } from '../adapters/payment/cashfree-payment.adapter';
 import { PlatformNotificationService, NotificationChannel } from '../../platform/services/platform-notification.service';
 import { PrismaService } from '../../platform/services/prisma.service';
 
 export type RmsPaymentType = 'application_fee' | 'onboarding_fee';
+export type RmsGatewayName = 'cashfree' | 'razorpay';
 
 export interface RmsOrderRecord {
   orderId: string;
@@ -42,12 +44,61 @@ export class RmsPaymentService {
   private readonly logger = new Logger(RmsPaymentService.name);
   private readonly memoryOrders = new Map<string, RmsOrderRecord>();
   private readonly processedPaymentIds = new Set<string>();
+  private fallbackCashfreeAdapter?: CashfreePaymentAdapter;
 
   constructor(
     private readonly razorpayAdapter: RazorpayPaymentAdapter,
     private readonly notificationService: PlatformNotificationService,
     @Optional() private readonly prisma?: PrismaService,
+    @Optional() private readonly cashfreeAdapter?: CashfreePaymentAdapter,
   ) {}
+
+  private get cfAdapter(): CashfreePaymentAdapter {
+    if (!this.cashfreeAdapter) {
+      this.fallbackCashfreeAdapter ??= new CashfreePaymentAdapter();
+      return this.fallbackCashfreeAdapter;
+    }
+    return this.cashfreeAdapter;
+  }
+
+  private get activeGateway(): RmsGatewayName {
+    const provider = (process.env.PAYMENT_GATEWAY_PROVIDER || '').trim().toUpperCase();
+    if (provider === 'RAZORPAY') return 'razorpay';
+    if (provider === 'CASHFREE') return 'cashfree';
+    if (!process.env.CASHFREE_APP_ID?.trim() && process.env.RAZORPAY_KEY_ID?.trim()) {
+      return 'razorpay';
+    }
+    return 'cashfree';
+  }
+
+  private requireCashfreeCredentials(): { appId: string; secretKey: string } {
+    const appId = process.env.CASHFREE_APP_ID?.trim();
+    const secretKey = process.env.CASHFREE_SECRET_KEY?.trim();
+    if (!appId || !secretKey) {
+      throw new ServiceUnavailableException('CASHFREE_APP_ID / CASHFREE_SECRET_KEY are not configured on this server.');
+    }
+    return { appId, secretKey };
+  }
+
+  private sanitizeReturnUrl(raw?: string): string | undefined {
+    const candidate = raw?.trim();
+    if (!candidate) return undefined;
+    try {
+      const normalizedForParse = candidate.replace(/\{order_id\}/g, 'ORDER_ID_PLACEHOLDER');
+      const parsed = new URL(normalizedForParse);
+      const isHttps = parsed.protocol === 'https:';
+      const isLocalHttp =
+        parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+      if (!isHttps && !isLocalHttp) {
+        this.logger.warn(`[RmsPaymentService] Rejected unsafe returnUrl protocol/host: ${parsed.origin}`);
+        return undefined;
+      }
+      return candidate;
+    } catch {
+      this.logger.warn('[RmsPaymentService] Rejected malformed returnUrl');
+      return undefined;
+    }
+  }
 
   private requireKeyId(): string {
     const keyId = process.env.RAZORPAY_KEY_ID?.trim();
@@ -132,6 +183,7 @@ export class RmsPaymentService {
     customerEmail?: string;
     idempotencyKey?: string;
     paymentType?: RmsPaymentType;
+    returnUrl?: string;
   }) {
     if (!params.applicationId) {
       throw new BadRequestException('applicationId is required');
@@ -141,7 +193,13 @@ export class RmsPaymentService {
     }
 
     const prisma = this.requireDatabase();
-    const keyId = this.requireKeyId();
+    const gateway = this.activeGateway;
+    let rzpKeyId: string | undefined;
+    if (gateway === 'cashfree') {
+      this.requireCashfreeCredentials();
+    } else {
+      rzpKeyId = this.requireKeyId();
+    }
     const paymentType: RmsPaymentType = params.paymentType === 'onboarding_fee' ? 'onboarding_fee' : 'application_fee';
     const feeColumn = paymentType === 'onboarding_fee' ? 'j.onboarding_fee_amount' : 'j.application_fee_amount';
 
@@ -231,28 +289,45 @@ export class RmsPaymentService {
       throw new BadRequestException(`Position associated with application ${applicationNumber} requires no ${paymentType.replace('_', ' ')}.`);
     }
 
-    const order = await this.razorpayAdapter.createOrder({
-      amount: authoritativeFee,
-      currency: 'INR',
-      receipt: applicationNumber,
-      customerDetails: {
-        customerId: params.applicationId,
-        customerName: candidateName,
-        customerPhone: candidateMobile,
-        customerEmail: row.email || params.customerEmail,
-      },
-    });
-
     const feeLabel = paymentType === 'onboarding_fee' ? 'Onboarding Verification Fee' : 'Application Processing Fee';
+    const order =
+      gateway === 'cashfree'
+        ? await this.cfAdapter.createOrder({
+            amount: authoritativeFee,
+            currency: 'INR',
+            receipt: applicationNumber,
+            allowVariableAmount: true,
+            returnUrl: this.sanitizeReturnUrl(params.returnUrl),
+            notes: {
+              orderNote: `MAHA-AGRI ${feeLabel} — ${applicationNumber}`,
+            },
+            customerDetails: {
+              customerId: params.applicationId,
+              customerName: candidateName,
+              customerPhone: candidateMobile,
+              customerEmail: row.email || params.customerEmail,
+            },
+          })
+        : await this.razorpayAdapter.createOrder({
+            amount: authoritativeFee,
+            currency: 'INR',
+            receipt: applicationNumber,
+            customerDetails: {
+              customerId: params.applicationId,
+              customerName: candidateName,
+              customerPhone: candidateMobile,
+              customerEmail: row.email || params.customerEmail,
+            },
+          });
 
     // Fail-closed persistence of initiated order
     try {
       await prisma.$executeRawUnsafe(
         `
           INSERT INTO public.rms_payments (
-            id, application_id, payment_type, amount, currency, fee_label, gateway, gateway_order_id, status, created_at
+            id, application_id, payment_type, amount, currency, fee_label, gateway_order_id, gateway, status, created_at
           ) VALUES (
-            gen_random_uuid(), $1::uuid, $2, $3, 'INR', $4, 'razorpay', $5, 'initiated', now()
+            gen_random_uuid(), $1::uuid, $2, $3, 'INR', $4, $5, $6, 'initiated', now()
           )
         `,
         params.applicationId,
@@ -260,6 +335,7 @@ export class RmsPaymentService {
         authoritativeFee,
         feeLabel,
         order.orderId,
+        gateway,
       );
     } catch (dbErr: any) {
       this.logger.error(`CRITICAL: Failed to persist payment order to database: ${dbErr.message}`);
@@ -273,7 +349,7 @@ export class RmsPaymentService {
       candidateId: dbCandidateId,
       amount: authoritativeFee,
       currency: 'INR',
-      gateway: 'razorpay',
+      gateway,
       paymentType,
       status: 'initiated',
       candidatePhone: candidateMobile,
@@ -282,14 +358,18 @@ export class RmsPaymentService {
     };
     this.memoryOrders.set(order.orderId, orderRecord);
 
-    this.logger.log(`[RmsPaymentService] Order ${order.orderId} created for ${applicationNumber} (${paymentType}) ₹${authoritativeFee}`);
+    this.logger.log(`[RmsPaymentService] Order ${order.orderId} (${gateway.toUpperCase()}) created for ${applicationNumber} (${paymentType}) ₹${authoritativeFee}`);
 
     return {
       success: true,
+      provider: gateway.toUpperCase(),
       orderId: order.orderId,
       amount: authoritativeFee,
       currency: 'INR',
-      keyId,
+      ...(rzpKeyId ? { keyId: rzpKeyId } : {}),
+      ...(order.paymentSessionId ? { paymentSessionId: order.paymentSessionId } : {}),
+      ...(order.paymentLink ? { paymentLink: order.paymentLink } : {}),
+      ...(order.environment ? { environment: order.environment } : {}),
       applicationId: params.applicationId,
       applicationNumber,
       paymentType,
@@ -298,34 +378,36 @@ export class RmsPaymentService {
   }
 
   /**
-   * 2. Authoritative Server-side Verification of Payment Signature
-   * Enforces authenticated candidate ownership, order-to-application binding,
-   * and strict timing-safe HMAC-SHA256 verification (zero bypasses).
+   * 2. Authoritative Server-side Verification of Payment
+   * Enforces authenticated candidate ownership & order-to-application binding.
+   * - Cashfree: Verifies directly against Cashfree PG API with expected amount & currency
+   * - Razorpay: Verifies timing-safe HMAC-SHA256 signature against RAZORPAY_KEY_SECRET
    */
   async verifyPayment(params: {
     applicationId: string;
     orderId: string;
-    paymentId: string;
-    signature: string;
+    paymentId?: string;
+    signature?: string;
     authUserId?: string;
     paymentType?: RmsPaymentType;
   }) {
-    if (!params.applicationId || !params.orderId || !params.paymentId || !params.signature) {
-      throw new BadRequestException('applicationId, orderId, paymentId and signature are mandatory for verification');
+    if (!params.applicationId || !params.orderId) {
+      throw new BadRequestException('applicationId and orderId are mandatory for verification');
     }
     if (!params.authUserId) {
       throw new UnauthorizedException('Authenticated user identity is required to verify payment.');
     }
 
     const prisma = this.requireDatabase();
-    const keySecret = this.requireKeySecret();
 
     let ownershipRows: any[];
     try {
       ownershipRows = await prisma.$queryRawUnsafe(
         `
           SELECT a.id, c.user_id AS candidate_user_id,
-                 p.id AS payment_row_id, p.payment_type AS db_payment_type, p.status AS payment_row_status
+                 p.id AS payment_row_id, p.payment_type AS db_payment_type,
+                 p.status AS payment_row_status, p.gateway AS db_gateway,
+                 p.amount AS db_amount, p.gateway_payment_id AS db_payment_id
           FROM public.rms_applications a
           JOIN public.rms_candidate_profiles c ON c.id = a.candidate_id
           LEFT JOIN public.rms_payments p
@@ -357,6 +439,68 @@ export class RmsPaymentService {
         ? 'onboarding_fee'
         : 'application_fee';
 
+    if (row.payment_row_status === 'success') {
+      return {
+        success: true,
+        message: 'Payment already verified and settled (idempotent)',
+        orderId: params.orderId,
+        paymentId: row.db_payment_id || params.paymentId || `CFPAY_${params.orderId}`,
+        applicationId: params.applicationId,
+        status: resolvedPaymentType === 'onboarding_fee' ? 'onboarding_pending' : 'payment_successful',
+      };
+    }
+
+    const orderGateway: RmsGatewayName =
+      row.db_gateway === 'razorpay'
+        ? 'razorpay'
+        : row.db_gateway === 'cashfree'
+          ? 'cashfree'
+          : this.activeGateway;
+    if (orderGateway === 'cashfree') {
+      this.requireCashfreeCredentials();
+      const expectedAmount = Number(row.db_amount);
+      const isPaid = await this.cfAdapter.verifyPaymentSignature({
+        orderId: params.orderId,
+        applicationId: params.applicationId,
+        expectedAmount: Number.isFinite(expectedAmount) && expectedAmount > 0 ? expectedAmount : undefined,
+      });
+
+      if (!isPaid) {
+        const details = await this.cfAdapter.fetchOrderDetails(params.orderId);
+        const rawStatus = String(details?.paymentStatus || details?.orderStatus || 'PENDING').toUpperCase();
+        if (['FAILED', 'CANCELLED', 'USER_DROPPED', 'TERMINATED', 'EXPIRED'].includes(rawStatus)) {
+          await this.recordPaymentFailure({
+            applicationId: params.applicationId,
+            orderId: params.orderId,
+            paymentId: details?.paymentId || params.paymentId || null,
+            paymentType: resolvedPaymentType,
+            errorDescription: details?.failureReason || `Cashfree payment ${rawStatus.toLowerCase()}`,
+          });
+          throw new BadRequestException(
+            details?.failureReason || `Cashfree payment could not be completed (${rawStatus}).`,
+          );
+        }
+        throw new BadRequestException('Payment is still pending confirmation from Cashfree. Please retry shortly.');
+      }
+
+      const details = await this.cfAdapter.fetchOrderDetails(params.orderId);
+      const resolvedPaymentId = details?.paymentId || params.paymentId || `CFPAY_${params.orderId}`;
+
+      return this.settlePaymentSuccess({
+        applicationId: params.applicationId,
+        orderId: params.orderId,
+        paymentId: resolvedPaymentId,
+        source: 'DIRECT_VERIFY',
+        paymentType: resolvedPaymentType,
+        gateway: 'cashfree',
+      });
+    }
+
+    // Legacy Razorpay HMAC-SHA256 verification
+    if (!params.paymentId || !params.signature) {
+      throw new BadRequestException('paymentId and signature are mandatory for Razorpay verification');
+    }
+    const keySecret = this.requireKeySecret();
     const expectedSignature = crypto
       .createHmac('sha256', keySecret)
       .update(`${params.orderId}|${params.paymentId}`)
@@ -373,31 +517,39 @@ export class RmsPaymentService {
       paymentId: params.paymentId,
       source: 'DIRECT_VERIFY',
       paymentType: resolvedPaymentType,
+      gateway: 'razorpay',
     });
   }
 
   /**
-   * 3. Authenticated Razorpay Webhook Handler
-   * Strictly validates x-razorpay-signature via timingSafeEqual against RAZORPAY_WEBHOOK_SECRET.
+   * 3. Authenticated Webhook Handler (Cashfree Primary / Razorpay Legacy)
    */
   async handleWebhook(body: any, headers: Record<string, string>, rawBody: string) {
-    const webhookSecret = this.requireWebhookSecret();
-    const signature = headers?.['x-razorpay-signature'] || headers?.['X-Razorpay-Signature'];
-
-    if (!signature || typeof signature !== 'string') {
-      throw new BadRequestException('Missing x-razorpay-signature header');
+    const normalizedHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(headers || {})) {
+      normalizedHeaders[k.toLowerCase()] = String(v);
     }
 
+    if (normalizedHeaders['x-webhook-signature'] || normalizedHeaders['x-cf-signature']) {
+      return this.handleCashfreeWebhook(body, normalizedHeaders, rawBody);
+    }
+
+    const rzpSignature = normalizedHeaders['x-razorpay-signature'];
+    if (!rzpSignature) {
+      throw new BadRequestException('Missing webhook signature header');
+    }
+
+    const webhookSecret = this.requireWebhookSecret();
     const payloadRaw = typeof rawBody === 'string' && rawBody.length > 0 ? rawBody : JSON.stringify(body ?? {});
     const expected = crypto.createHmac('sha256', webhookSecret).update(payloadRaw).digest('hex');
 
-    if (!this.timingSafeHexEqual(signature, expected)) {
-      this.logger.warn('[RmsPaymentService] Webhook signature mismatch');
+    if (!this.timingSafeHexEqual(rzpSignature, expected)) {
+      this.logger.warn('[RmsPaymentService] Razorpay webhook signature mismatch');
       throw new BadRequestException('Invalid webhook signature');
     }
 
     const event = body?.event;
-    this.logger.log(`[RmsPaymentService] Webhook event received: ${event}`);
+    this.logger.log(`[RmsPaymentService] Razorpay webhook event received: ${event}`);
 
     if (event === 'payment.captured' || event === 'order.paid') {
       const paymentEntity = body?.payload?.payment?.entity;
@@ -410,28 +562,14 @@ export class RmsPaymentService {
         return { status: 'ignored', message: 'Webhook missing order_id or payment_id reference' };
       }
 
-      // Bind webhook orderId to persisted rms_payments row when DB connected
       if (this.prisma?.isDbConnected) {
-        try {
-          const orderRows: any[] = await this.prisma.$queryRawUnsafe(
-            `
-              SELECT application_id, payment_type FROM public.rms_payments
-              WHERE gateway_order_id = $1
-              LIMIT 1
-            `,
-            orderId,
-          );
-          if (orderRows && orderRows.length > 0) {
-            if (applicationId && orderRows[0].application_id !== applicationId) {
-              throw new BadRequestException('Webhook application reference does not match persisted order.');
-            }
-            applicationId = orderRows[0].application_id;
-            paymentType = orderRows[0].payment_type === 'onboarding_fee' ? 'onboarding_fee' : 'application_fee';
+        const orderRow = await this.lookupPersistedOrder(orderId);
+        if (orderRow) {
+          if (applicationId && orderRow.application_id !== applicationId) {
+            throw new BadRequestException('Webhook application reference does not match persisted order.');
           }
-        } catch (err: any) {
-          if (err instanceof BadRequestException) throw err;
-          this.logger.error(`Webhook order lookup failed: ${err.message}`);
-          throw new ServiceUnavailableException('Unable to validate webhook payment order.');
+          applicationId = orderRow.application_id;
+          paymentType = orderRow.payment_type === 'onboarding_fee' ? 'onboarding_fee' : 'application_fee';
         }
       }
 
@@ -445,6 +583,7 @@ export class RmsPaymentService {
         paymentId,
         source: 'WEBHOOK',
         paymentType,
+        gateway: 'razorpay',
       });
     }
 
@@ -452,75 +591,16 @@ export class RmsPaymentService {
       const paymentEntity = body?.payload?.payment?.entity;
       const orderId = paymentEntity?.order_id;
       const paymentId = paymentEntity?.id || null;
-      let applicationId: string | undefined = paymentEntity?.notes?.application_id || this.memoryOrders.get(orderId)?.applicationId;
-      let paymentType: RmsPaymentType = paymentEntity?.notes?.payment_type === 'onboarding_fee' ? 'onboarding_fee' : 'application_fee';
+      const applicationId: string | undefined = paymentEntity?.notes?.application_id || this.memoryOrders.get(orderId)?.applicationId;
+      const paymentType: RmsPaymentType = paymentEntity?.notes?.payment_type === 'onboarding_fee' ? 'onboarding_fee' : 'application_fee';
 
-      if (this.prisma?.isDbConnected && orderId) {
-        const orderRows = (await this.prisma.$queryRawUnsafe(
-          `SELECT application_id, payment_type, status FROM public.rms_payments WHERE gateway_order_id = $1 LIMIT 1`,
-          orderId,
-        ).catch(() => [])) as any[];
-        if (orderRows?.[0]) {
-          if (orderRows[0].status === 'success' || orderRows[0].status === 'waived') {
-            return { status: 'ignored', message: 'Payment already settled successfully; failed webhook ignored.' };
-          }
-          applicationId = orderRows[0].application_id;
-          paymentType = orderRows[0].payment_type === 'onboarding_fee' ? 'onboarding_fee' : 'application_fee';
-        }
-        await this.prisma.$executeRawUnsafe(
-          `UPDATE public.rms_payments SET status = 'failed', gateway_payment_id = COALESCE($2, gateway_payment_id) WHERE gateway_order_id = $1 AND status IN ('pending', 'initiated')`,
-          orderId,
-          paymentId,
-        ).catch(() => {});
-        if (applicationId && paymentType === 'application_fee') {
-          await this.prisma.$executeRawUnsafe(
-            `UPDATE public.rms_applications SET status = 'payment_failed', updated_at = now() WHERE id = $1::uuid AND status = 'payment_pending'`,
-            applicationId,
-          ).catch(() => {});
-          await this.prisma.$executeRawUnsafe(
-            `INSERT INTO public.rms_application_status_log (application_id, from_status, to_status, notes, changed_at) VALUES ($1::uuid, 'payment_pending', 'payment_failed', $2, now())`,
-            applicationId,
-            `Payment failed via webhook (${paymentEntity?.error_description || 'Gateway declined'})`,
-          ).catch(() => {});
-
-          const failCand = (await this.prisma.$queryRawUnsafe(
-            `
-              SELECT a.application_number, cp.full_name, cp.mobile, j.title AS job_title
-              FROM public.rms_applications a
-              JOIN public.rms_candidate_profiles cp ON cp.id = a.candidate_id
-              LEFT JOIN public.rms_job_postings j ON j.id = a.job_posting_id
-              WHERE a.id = $1::uuid
-              LIMIT 1
-            `,
-            applicationId,
-          ).catch(() => [])) as any[];
-          const fc = failCand?.[0];
-          if (fc?.mobile) {
-            const failRef = paymentId || orderId || `FAIL-${applicationId.slice(0, 8)}`;
-            await this.prisma.$executeRawUnsafe(
-              `
-                INSERT INTO public.rms_notification_queue (
-                  entity_type, entity_id, event_key, recipient_mobile, template_key, payload, scheduled_for, idempotency_key
-                ) VALUES (
-                  'rms_applications', $1, 'payment_failed', $2, '05_mode_ab_payment_failed_notification',
-                  $3::jsonb, now(), $4
-                ) ON CONFLICT (idempotency_key) DO NOTHING
-              `,
-              applicationId,
-              fc.mobile,
-              JSON.stringify({
-                candidate_name: fc.full_name || 'Candidate',
-                job_title: fc.job_title || 'Recruitment Position',
-                application_number: fc.application_number || 'N/A',
-                transaction_ref: failRef,
-                transaction_date: new Date().toISOString(),
-              }),
-              `pay_failed_${failRef}`,
-            ).catch(() => {});
-            this.triggerEdgeNotificationDispatch(applicationId).catch(() => {});
-          }
-        }
-      }
+      await this.recordPaymentFailure({
+        applicationId,
+        orderId,
+        paymentId,
+        paymentType,
+        errorDescription: paymentEntity?.error_description || 'Gateway declined',
+      });
       return { status: 'ok', event, processed: true, paymentStatus: 'failed' };
     }
 
@@ -539,6 +619,185 @@ export class RmsPaymentService {
     }
 
     return { status: 'ok', event, processed: false };
+  }
+
+  private async lookupPersistedOrder(orderId: string): Promise<{
+    application_id: string;
+    payment_type: string;
+    amount: number;
+    status: string;
+  } | null> {
+    if (!this.prisma?.isDbConnected || !orderId) return null;
+    try {
+      const rows: any[] = await this.prisma.$queryRawUnsafe(
+        `SELECT application_id, payment_type, amount, status FROM public.rms_payments WHERE gateway_order_id = $1 LIMIT 1`,
+        orderId,
+      );
+      return rows?.[0] || null;
+    } catch (err: any) {
+      this.logger.error(`Webhook order lookup failed: ${err.message}`);
+      throw new ServiceUnavailableException('Unable to validate webhook payment order.');
+    }
+  }
+
+  private async handleCashfreeWebhook(body: any, normalizedHeaders: Record<string, string>, rawBody: string) {
+    this.requireCashfreeCredentials();
+    const isValid = await this.cfAdapter.verifyPaymentSignature({
+      headers: normalizedHeaders,
+      rawBody,
+    });
+    if (!isValid) {
+      this.logger.warn('[RmsPaymentService] Cashfree webhook signature/timestamp verification FAILED');
+      throw new BadRequestException('Invalid Cashfree webhook signature');
+    }
+
+    const eventType = String(body?.type || body?.event || '').toUpperCase();
+    const orderEntity = body?.data?.order || {};
+    const paymentEntity = body?.data?.payment || {};
+    const orderId = String(orderEntity.order_id || '').trim();
+    const cfPaymentId = paymentEntity.cf_payment_id ? String(paymentEntity.cf_payment_id) : '';
+    const webhookAmount = Number(orderEntity.order_amount);
+    const webhookCurrency = String(orderEntity.order_currency || 'INR').toUpperCase();
+
+    this.logger.log(`[RmsPaymentService] Cashfree webhook received: ${eventType} (order=${orderId || 'none'})`);
+
+    if (!orderId) {
+      return { status: 'ignored', message: 'Cashfree webhook missing order_id' };
+    }
+
+    const orderRow = await this.lookupPersistedOrder(orderId);
+    let applicationId = orderRow?.application_id || this.memoryOrders.get(orderId)?.applicationId;
+    const paymentType: RmsPaymentType =
+      orderRow?.payment_type === 'onboarding_fee' ? 'onboarding_fee' : 'application_fee';
+
+    if (!applicationId) {
+      return { status: 'ignored', message: 'No matching RMS payment order found for webhook' };
+    }
+
+    if (eventType === 'PAYMENT_SUCCESS_WEBHOOK') {
+      if (orderRow) {
+        const expectedAmount = Number(orderRow.amount);
+        if (!Number.isFinite(webhookAmount) || Math.abs(webhookAmount - expectedAmount) > 0.001 || webhookCurrency !== 'INR') {
+          this.logger.error(
+            `[RmsPaymentService] Cashfree webhook amount/currency mismatch for ${orderId}: expected ₹${expectedAmount} INR, got ₹${webhookAmount} ${webhookCurrency}`,
+          );
+          throw new BadRequestException('Webhook order amount or currency mismatch.');
+        }
+      }
+      return this.settlePaymentSuccess({
+        applicationId,
+        orderId,
+        paymentId: cfPaymentId || `CFPAY_${orderId}`,
+        source: 'WEBHOOK',
+        paymentType,
+        gateway: 'cashfree',
+      });
+    }
+
+    if (eventType === 'PAYMENT_FAILED_WEBHOOK' || eventType === 'PAYMENT_USER_DROPPED_WEBHOOK') {
+      const errorDesc =
+        paymentEntity?.error_details?.error_description ||
+        paymentEntity?.payment_message ||
+        'Cashfree payment failed or dropped';
+      await this.recordPaymentFailure({
+        applicationId,
+        orderId,
+        paymentId: cfPaymentId || null,
+        paymentType,
+        errorDescription: errorDesc,
+      });
+      return { status: 'ok', event: eventType, processed: true, paymentStatus: 'failed' };
+    }
+
+    if (eventType === 'REFUND_STATUS_WEBHOOK') {
+      const refundEntity = body?.data?.refund || {};
+      const refundStatus = String(refundEntity.refund_status || '').toUpperCase();
+      if (this.prisma?.isDbConnected && cfPaymentId && refundStatus === 'SUCCESS') {
+        await this.prisma.$executeRawUnsafe(
+          `UPDATE public.rms_payments SET status = 'refunded', refunded_at = now(), refund_reference = $2 WHERE gateway_payment_id = $1`,
+          cfPaymentId,
+          refundEntity.cf_refund_id ? String(refundEntity.cf_refund_id) : null,
+        ).catch(() => {});
+      }
+      return { status: 'ok', event: eventType, processed: true };
+    }
+
+    return { status: 'ok', event: eventType, processed: false };
+  }
+
+  private async recordPaymentFailure(params: {
+    applicationId?: string;
+    orderId?: string;
+    paymentId: string | null;
+    paymentType: RmsPaymentType;
+    errorDescription: string;
+  }) {
+    if (!this.prisma?.isDbConnected || !params.orderId) return;
+
+    const orderRow = await this.lookupPersistedOrder(params.orderId).catch(() => null);
+    if (orderRow) {
+      if (orderRow.status === 'success' || orderRow.status === 'waived') {
+        return;
+      }
+      params.applicationId = orderRow.application_id;
+      params.paymentType = orderRow.payment_type === 'onboarding_fee' ? 'onboarding_fee' : 'application_fee';
+    }
+
+    await this.prisma.$executeRawUnsafe(
+      `UPDATE public.rms_payments SET status = 'failed', gateway_payment_id = COALESCE($2, gateway_payment_id) WHERE gateway_order_id = $1 AND status IN ('pending', 'initiated')`,
+      params.orderId,
+      params.paymentId,
+    ).catch(() => {});
+
+    if (params.applicationId && params.paymentType === 'application_fee') {
+      await this.prisma.$executeRawUnsafe(
+        `UPDATE public.rms_applications SET status = 'payment_failed', updated_at = now() WHERE id = $1::uuid AND status = 'payment_pending'`,
+        params.applicationId,
+      ).catch(() => {});
+
+      await this.prisma.$executeRawUnsafe(
+        `INSERT INTO public.rms_application_status_log (application_id, from_status, to_status, notes, changed_at) VALUES ($1::uuid, 'payment_pending', 'payment_failed', $2, now())`,
+        params.applicationId,
+        `Payment failed (${params.errorDescription})`,
+      ).catch(() => {});
+
+      const failCand = (await this.prisma.$queryRawUnsafe(
+        `
+          SELECT a.application_number, cp.full_name, cp.mobile, j.title AS job_title
+          FROM public.rms_applications a
+          JOIN public.rms_candidate_profiles cp ON cp.id = a.candidate_id
+          LEFT JOIN public.rms_job_postings j ON j.id = a.job_posting_id
+          WHERE a.id = $1::uuid
+          LIMIT 1
+        `,
+        params.applicationId,
+      ).catch(() => [])) as any[];
+      const fc = failCand?.[0];
+      if (fc?.mobile) {
+        const failRef = params.paymentId || params.orderId || `FAIL-${params.applicationId.slice(0, 8)}`;
+        await this.prisma.$executeRawUnsafe(
+          `
+            INSERT INTO public.rms_notification_queue (
+              entity_type, entity_id, event_key, recipient_mobile, template_key, payload, scheduled_for, idempotency_key
+            ) VALUES (
+              'rms_applications', $1, 'payment_failed', $2, '05_mode_ab_payment_failed_notification',
+              $3::jsonb, now(), $4
+            ) ON CONFLICT (idempotency_key) DO NOTHING
+          `,
+          params.applicationId,
+          fc.mobile,
+          JSON.stringify({
+            candidate_name: fc.full_name || 'Candidate',
+            job_title: fc.job_title || 'Recruitment Position',
+            application_number: fc.application_number || 'N/A',
+            transaction_ref: failRef,
+            transaction_date: new Date().toISOString(),
+          }),
+          `pay_failed_${failRef}`,
+        ).catch(() => {});
+        this.triggerEdgeNotificationDispatch(params.applicationId).catch(() => {});
+      }
+    }
   }
 
   /**
@@ -727,7 +986,9 @@ export class RmsPaymentService {
     paymentId: string;
     source: 'DIRECT_VERIFY' | 'WEBHOOK';
     paymentType: RmsPaymentType;
+    gateway?: RmsGatewayName;
   }) {
+    const gatewayLabel = params.gateway === 'razorpay' ? 'Razorpay' : 'Cashfree';
     if (this.processedPaymentIds.has(params.paymentId)) {
       this.logger.log(`[RmsPaymentService] Duplicate/replay callback detected for paymentId ${params.paymentId}.`);
       return {
@@ -768,7 +1029,7 @@ export class RmsPaymentService {
     const memoryOrder = this.memoryOrders.get(params.orderId);
     const paymentType = params.paymentType;
     const targetAppStatus = paymentType === 'onboarding_fee' ? 'onboarding_pending' : 'payment_successful';
-    const statusLogNote = `Fee payment verified via Razorpay (${paymentType.replace('_', ' ')}) (${params.source})`;
+    const statusLogNote = `Fee payment verified via ${gatewayLabel} (${paymentType.replace('_', ' ')}) (${params.source})`;
 
     try {
       const executeTransaction = async (tx: any) => {
@@ -932,7 +1193,7 @@ export class RmsPaymentService {
         await this.notificationService.dispatchNotification({
           channel: NotificationChannel.WHATSAPP,
           recipient: phone,
-          messageText: `Dear ${candName}, your ${feeLabel} of ₹${settledAmt} for Application ${appNum} has been received successfully via Razorpay (Ref: ${params.paymentId}). ${nextStep}`,
+          messageText: `Dear ${candName}, your ${feeLabel} of ₹${settledAmt} for Application ${appNum} has been received successfully via ${gatewayLabel} (Ref: ${params.paymentId}). ${nextStep}`,
           templateId: '04_mode_ab_payment_successful_confirmation',
         });
       } catch (notifErr: any) {

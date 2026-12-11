@@ -54,23 +54,33 @@ export class CashfreePaymentAdapter implements IPaymentProviderAdapter {
 
   /**
    * 1. Create Cashfree Payment Order
-   * Authoritatively enforces ₹2,068 INR fee and generates hosted checkout link.
+   * Enforces ₹2,068 INR fee strictly for EDP orders; allows server-resolved variable
+   * amounts ONLY when `allowVariableAmount: true` is passed by trusted RMS service.
    */
   async createOrder(params: PaymentOrderParams): Promise<PaymentOrderResult> {
-    // Mandate check: Reject any order amount other than ₹2,068 INR
-    const configuredFee = Number(process.env.EDP_TRAINING_FEE_INR) || CashfreePaymentAdapter.FIXED_EDP_FEE_INR;
-    if (configuredFee !== CashfreePaymentAdapter.FIXED_EDP_FEE_INR) {
-      throw new BadRequestException(
-        `Government EDP fee configuration mismatch. Authoritative fee must be ₹${CashfreePaymentAdapter.FIXED_EDP_FEE_INR} INR.`,
-      );
-    }
+    let finalAmount: number;
+    if (params.allowVariableAmount === true) {
+      const requested = Number(params.amount);
+      if (!Number.isFinite(requested) || requested <= 0) {
+        throw new BadRequestException('Authoritative order amount must be a positive number.');
+      }
+      finalAmount = Number(requested.toFixed(2));
+    } else {
+      // Mandate check: Reject any order amount other than ₹2,068 INR for EDP
+      const configuredFee = Number(process.env.EDP_TRAINING_FEE_INR) || CashfreePaymentAdapter.FIXED_EDP_FEE_INR;
+      if (configuredFee !== CashfreePaymentAdapter.FIXED_EDP_FEE_INR) {
+        throw new BadRequestException(
+          `Government EDP fee configuration mismatch. Authoritative fee must be ₹${CashfreePaymentAdapter.FIXED_EDP_FEE_INR} INR.`,
+        );
+      }
 
-    if (params.amount !== CashfreePaymentAdapter.FIXED_EDP_FEE_INR) {
-      this.logger.warn(
-        `[${this.providerName}] Requested amount ₹${params.amount} does not match mandatory fee ₹${CashfreePaymentAdapter.FIXED_EDP_FEE_INR}. Enforcing ₹${CashfreePaymentAdapter.FIXED_EDP_FEE_INR}.`,
-      );
+      if (params.amount !== CashfreePaymentAdapter.FIXED_EDP_FEE_INR) {
+        this.logger.warn(
+          `[${this.providerName}] Requested amount ₹${params.amount} does not match mandatory fee ₹${CashfreePaymentAdapter.FIXED_EDP_FEE_INR}. Enforcing ₹${CashfreePaymentAdapter.FIXED_EDP_FEE_INR}.`,
+        );
+      }
+      finalAmount = CashfreePaymentAdapter.FIXED_EDP_FEE_INR;
     }
-    const finalAmount = CashfreePaymentAdapter.FIXED_EDP_FEE_INR;
 
     // Check credentials presence
     if (!this.appId || !this.secretKey) {
@@ -110,7 +120,7 @@ export class CashfreePaymentAdapter implements IPaymentProviderAdapter {
         customer_email: customerEmail,
       },
       order_meta: orderMeta,
-      order_note: `MAHA-AGRI EDP Training Fee — ${params.receipt}`,
+      order_note: params.notes?.orderNote || `MAHA-AGRI EDP Training Fee — ${params.receipt}`,
     };
 
     this.logger.log(
@@ -263,10 +273,14 @@ export class CashfreePaymentAdapter implements IPaymentProviderAdapter {
           return false;
         }
 
-        // 2. Verify Exact Amount ₹2,068 INR
+        // 2. Verify Exact Expected Amount (defaults strictly to FIXED_EDP_FEE_INR = 2068)
+        const expectedAmount =
+          typeof params.expectedAmount === 'number' && Number.isFinite(params.expectedAmount) && params.expectedAmount > 0
+            ? Number(params.expectedAmount.toFixed(2))
+            : CashfreePaymentAdapter.FIXED_EDP_FEE_INR;
         const orderAmount = Number(orderData.order_amount);
-        if (orderAmount !== CashfreePaymentAdapter.FIXED_EDP_FEE_INR) {
-          this.logger.error(`[${this.providerName}] Amount mismatch: expected ₹${CashfreePaymentAdapter.FIXED_EDP_FEE_INR}, got ₹${orderAmount}`);
+        if (Math.abs(orderAmount - expectedAmount) > 0.001) {
+          this.logger.error(`[${this.providerName}] Amount mismatch: expected ₹${expectedAmount}, got ₹${orderAmount}`);
           return false;
         }
 
@@ -325,6 +339,52 @@ export class CashfreePaymentAdapter implements IPaymentProviderAdapter {
     } catch (err: any) {
       this.logger.error(`[${this.providerName}] Error fetching payments for order ${orderId}: ${err.message}`);
       return [];
+    }
+  }
+
+  /**
+   * 3b. Fetch Authoritative Order & Latest Payment Summary from Cashfree PG API
+   */
+  async fetchOrderDetails(orderId: string): Promise<{
+    orderStatus: string;
+    orderAmount: number;
+    orderCurrency: string;
+    paymentId: string | null;
+    paymentStatus: string | null;
+    failureReason: string | null;
+  } | null> {
+    if (!this.appId || !this.secretKey || !orderId) return null;
+    try {
+      const orderRes = await fetch(`${this.baseUrl}/orders/${encodeURIComponent(orderId)}`, {
+        method: 'GET',
+        headers: {
+          'x-client-id': this.appId,
+          'x-client-secret': this.secretKey,
+          'x-api-version': this.apiVersion,
+          'Accept': 'application/json',
+        },
+      });
+      if (!orderRes.ok) return null;
+      const orderData = await orderRes.json();
+      const payments = await this.fetchOrderPayments(orderId);
+      const successPay = payments.find((p: any) => p.payment_status === 'SUCCESS');
+      const latestPay = successPay || payments[0] || null;
+      const failureReason =
+        latestPay?.error_details?.error_description ||
+        latestPay?.error_details?.error_reason ||
+        latestPay?.payment_message ||
+        null;
+      return {
+        orderStatus: String(orderData.order_status || ''),
+        orderAmount: Number(orderData.order_amount || 0),
+        orderCurrency: String(orderData.order_currency || 'INR'),
+        paymentId: latestPay?.cf_payment_id ? String(latestPay.cf_payment_id) : null,
+        paymentStatus: latestPay?.payment_status ? String(latestPay.payment_status) : null,
+        failureReason: failureReason ? String(failureReason) : null,
+      };
+    } catch (err: any) {
+      this.logger.warn(`[${this.providerName}] Failed fetching order details for ${orderId}: ${err.message}`);
+      return null;
     }
   }
 

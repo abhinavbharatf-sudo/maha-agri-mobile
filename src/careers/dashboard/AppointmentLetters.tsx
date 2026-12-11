@@ -12,26 +12,12 @@ import {
   signProvisionalAppointmentLetter,
   getCandidatePaymentAuthHeaders,
 } from '../lib/api';
+import { buildCashfreeReturnUrl, clearCashfreeReturnQueryParams, executeRmsOrderCheckout, extractCashfreeReturnParams, verifyRmsPaymentOrder } from '../lib/cashfreeCheckout';
 import { supabase, candidateSupabase } from '../../lib/supabase/client';
 import type { RmsAppointmentLetter, RmsApplicationWithDetails } from '../lib/types';
 import PrintableAppointmentLetterModal from '../components/PrintableAppointmentLetterModal';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:4000';
-
-function loadRazorpayScript(): Promise<boolean> {
-  return new Promise(resolve => {
-    if (typeof window !== 'undefined' && (window as any).Razorpay) {
-      resolve(true);
-      return;
-    }
-    const script = document.createElement('script');
-    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-    script.async = true;
-    script.onload = () => resolve(true);
-    script.onerror = () => resolve(false);
-    document.body.appendChild(script);
-  });
-}
 
 type LetterWithRelations = RmsAppointmentLetter & {
   application?: RmsApplicationWithDetails;
@@ -68,6 +54,54 @@ export default function AppointmentLetters() {
   useEffect(() => {
     if (!profile) return;
     loadLetters();
+  }, [profile]);
+
+  useEffect(() => {
+    if (!profile) return;
+    const returnParams = extractCashfreeReturnParams();
+    if (!returnParams) return;
+
+    let cancelled = false;
+    (async () => {
+      setPaying(true);
+      try {
+        const res = await verifyRmsPaymentOrder(API_BASE_URL, {
+          applicationId: returnParams.applicationId,
+          candidateId: profile.id,
+          orderId: returnParams.orderId,
+          paymentType: 'onboarding_fee',
+        });
+        if (cancelled) return;
+        if (res.success) {
+          setActionMessage({
+            type: 'success',
+            text: `Onboarding fee payment successfully verified via Cashfree! Ref: ${res.paymentId || returnParams.orderId}. Training allocation can now proceed.`,
+          });
+          await loadLetters();
+        } else {
+          setActionMessage({
+            type: 'error',
+            text: res.message || 'Cashfree onboarding payment verification did not complete. Please retry.',
+          });
+        }
+      } catch (err: any) {
+        if (!cancelled) {
+          setActionMessage({
+            type: 'error',
+            text: err?.message || 'Unable to verify returned Cashfree onboarding payment.',
+          });
+        }
+      } finally {
+        if (!cancelled) {
+          setPaying(false);
+          clearCashfreeReturnQueryParams();
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [profile]);
 
   const loadLetters = async () => {
@@ -246,100 +280,52 @@ export default function AppointmentLetters() {
           customerPhone: profile.mobile || '',
           customerEmail: profile.email || '',
           paymentType: 'onboarding_fee',
+          returnUrl: buildCashfreeReturnUrl('/candidate/letters', letter.application_id, 'onboarding_fee'),
         }),
       });
 
       const orderData = await res.json().catch(() => ({}));
 
       if (!res.ok || !orderData.orderId) {
-        throw new Error(orderData.message || 'Failed to create Razorpay payment order. Backend service may be unreachable.');
+        throw new Error(orderData.message || 'Failed to create Cashfree payment order. Backend service may be unreachable.');
       }
 
-      const sdkReady = await loadRazorpayScript();
-      if (!sdkReady) {
-        throw new Error('Could not load Razorpay payment gateway script. Please check your internet connection or ad-blocker.');
-      }
-
-      const rzpOptions = {
-        key: orderData.keyId,
-        amount: Math.round(orderData.amount * 100),
-        currency: orderData.currency || 'INR',
-        name: 'MAHA-AGRI Recruitment Platform',
+      const outcome = await executeRmsOrderCheckout({
+        apiBaseUrl: API_BASE_URL,
+        orderData,
+        applicationId: letter.application_id,
+        candidateId: profile.id,
+        paymentType: 'onboarding_fee',
         description: `Onboarding Fee - ${letter.application?.job_posting?.title || 'Recruitment'}`,
-        order_id: orderData.orderId,
         prefill: {
           name: profile.full_name || '',
           contact: profile.mobile || '',
           email: profile.email || '',
         },
-        theme: { color: '#047857' },
-        handler: async (response: { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }) => {
-          setPaying(true);
-          try {
-            const freshAuthHeaders = await getCandidatePaymentAuthHeaders();
-            const verifyRes = await fetch(`${API_BASE_URL}/api/v1/integration/rms/payment/verify`, {
-              method: 'POST',
-              headers: freshAuthHeaders,
-              body: JSON.stringify({
-                applicationId: letter.application_id,
-                candidateId: profile.id,
-                orderId: response.razorpay_order_id,
-                paymentId: response.razorpay_payment_id,
-                signature: response.razorpay_signature,
-                paymentType: 'onboarding_fee',
-              }),
-            });
-
-            const verifyData = await verifyRes.json().catch(() => ({}));
-
-            if (verifyRes.ok && verifyData.success) {
-              setActionMessage({
-                type: 'success',
-                text: `Onboarding fee payment successfully verified via Razorpay! Ref: ${response.razorpay_payment_id}. Training allocation can now proceed.`,
-              });
-              await loadLetters();
-            } else {
-              setActionMessage({
-                type: 'error',
-                text: verifyData.message || 'Payment signature verification failed. Please contact HR support.',
-              });
-            }
-          } catch (verifyErr: any) {
-            setActionMessage({
-              type: 'error',
-              text: `Network error during payment verification: ${verifyErr.message}`,
-            });
-          } finally {
-            setPaying(false);
-          }
-        },
-        modal: {
-          ondismiss: () => {
-            setPaying(false);
-            setActionMessage({
-              type: 'info',
-              text: 'Payment checkout dismissed. Your onboarding fee obligation remains active.',
-            });
-          },
-        },
-      };
-
-      const rzp = new (window as any).Razorpay(rzpOptions);
-      rzp.on('payment.failed', (failResp: any) => {
-        setPaying(false);
-        setActionMessage({
-          type: 'error',
-          text: `Payment failed: ${failResp.error?.description || 'Transaction declined by bank'}`,
-        });
+        themeColor: '#047857',
       });
 
-      rzp.open();
+      if (outcome.status === 'redirecting') return;
+      if (outcome.status === 'dismissed') {
+        setActionMessage({
+          type: 'info',
+          text: outcome.message || 'Payment checkout dismissed. Your onboarding fee obligation remains active.',
+        });
+        return;
+      }
+
+      setActionMessage({
+        type: 'success',
+        text: `Onboarding fee payment successfully verified via Cashfree! Ref: ${outcome.paymentId || outcome.orderId}. Training allocation can now proceed.`,
+      });
+      await loadLetters();
     } catch (err: any) {
-      setPaying(false);
       setActionMessage({
         type: 'error',
         text: err.message || 'An unexpected error occurred while launching payment.',
       });
+    } finally {
+      setPaying(false);
     }
   };
 

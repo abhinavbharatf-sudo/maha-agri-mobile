@@ -4,6 +4,7 @@ import { motion } from 'framer-motion';
 import { CreditCard, CheckCircle2, AlertCircle, Clock, IndianRupee, FileCheck, Loader2, ShieldCheck, Zap, Award } from 'lucide-react';
 import { useCandidateAuth } from '../lib/CandidateAuthContext';
 import { getMyApplications, getMyPayments, initiateApplicationPayment, getMyAllAppointmentLetters, getCandidatePaymentAuthHeaders } from '../lib/api';
+import { buildCashfreeReturnUrl, clearCashfreeReturnQueryParams, executeRmsOrderCheckout, extractCashfreeReturnParams, verifyRmsPaymentOrder } from '../lib/cashfreeCheckout';
 import { isInterviewBookingUnlockedForApplication } from '../lib/recruitmentLifecycle';
 import type { RmsPayment, RmsPaymentReceipt, RmsApplicationWithDetails, RmsAppointmentLetter } from '../lib/types';
 
@@ -24,21 +25,6 @@ type PaymentWithRelations = RmsPayment & {
   receipt?: RmsPaymentReceipt;
   application?: RmsApplicationWithDetails;
 };
-
-function loadRazorpayScript(): Promise<boolean> {
-  return new Promise(resolve => {
-    if (typeof window !== 'undefined' && (window as any).Razorpay) {
-      resolve(true);
-      return;
-    }
-    const script = document.createElement('script');
-    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-    script.async = true;
-    script.onload = () => resolve(true);
-    script.onerror = () => resolve(false);
-    document.body.appendChild(script);
-  });
-}
 
 export default function CandidatePayments() {
   const { profile } = useCandidateAuth();
@@ -94,7 +80,56 @@ export default function CandidatePayments() {
     loadData(profile.id);
   }, [profile]);
 
-  // Online Razorpay Checkout
+  // Verify Cashfree Hosted / 3DS Redirect return_url (?cf_order_id=...&app_id=...&payment_type=...)
+  useEffect(() => {
+    if (!profile) return;
+    const returnParams = extractCashfreeReturnParams();
+    if (!returnParams) return;
+
+    let cancelled = false;
+    (async () => {
+      setProcessingAppId(returnParams.applicationId);
+      try {
+        const res = await verifyRmsPaymentOrder(API_BASE_URL, {
+          applicationId: returnParams.applicationId,
+          candidateId: profile.id,
+          orderId: returnParams.orderId,
+          paymentType: returnParams.paymentType,
+        });
+        if (cancelled) return;
+        if (res.success) {
+          setActionMessage({
+            type: 'success',
+            text: `Payment successfully verified via Cashfree! Ref: ${res.paymentId || returnParams.orderId}.`,
+          });
+          await loadData(profile.id);
+        } else {
+          setActionMessage({
+            type: 'error',
+            text: res.message || 'Cashfree payment verification did not complete. Please check status or retry.',
+          });
+        }
+      } catch (err: any) {
+        if (!cancelled) {
+          setActionMessage({
+            type: 'error',
+            text: err?.message || 'Unable to verify returned Cashfree payment.',
+          });
+        }
+      } finally {
+        if (!cancelled) {
+          setProcessingAppId(null);
+          clearCashfreeReturnQueryParams();
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [profile]);
+
+  // Online Cashfree Checkout
   const handlePayOnline = async (app: RmsApplicationWithDetails) => {
     if (!profile) return;
     setProcessingAppId(app.id);
@@ -119,110 +154,62 @@ export default function CandidatePayments() {
           customerPhone: profile.mobile || '',
           customerEmail: profile.email || '',
           paymentType,
+          returnUrl: buildCashfreeReturnUrl('/candidate/payments', app.id, paymentType),
         }),
       });
 
       const orderData = await res.json().catch(() => ({}));
 
       if (!res.ok || !orderData.orderId) {
-        throw new Error(orderData.message || 'Failed to create Razorpay payment order. Backend service may be unreachable.');
+        throw new Error(orderData.message || 'Failed to create Cashfree payment order. Backend service may be unreachable.');
       }
 
-      // 2. Load Razorpay Checkout SDK
-      const sdkReady = await loadRazorpayScript();
-      if (!sdkReady) {
-        throw new Error('Could not load Razorpay payment gateway script. Please check your internet connection or ad-blocker.');
-      }
-
-      // 3. Launch Checkout Modal
-      const rzpOptions = {
-        key: orderData.keyId,
-        amount: Math.round(orderData.amount * 100),
-        currency: orderData.currency || 'INR',
-        name: 'MAHA-AGRI Recruitment Platform',
+      // 2. Launch Cashfree PG Checkout & verify on backend
+      const outcome = await executeRmsOrderCheckout({
+        apiBaseUrl: API_BASE_URL,
+        orderData,
+        applicationId: app.id,
+        candidateId: profile.id,
+        paymentType,
         description: `Application Fee - ${app.job_posting?.title || 'Recruitment'}`,
-        order_id: orderData.orderId,
         prefill: {
           name: profile.full_name || '',
           contact: profile.mobile || '',
           email: profile.email || '',
         },
-        theme: { color: '#047857' },
-        handler: async (response: { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }) => {
-          setProcessingAppId(app.id);
-          try {
-            // 4. Authoritative server-side signature verification
-            const freshAuthHeaders = await getCandidatePaymentAuthHeaders();
-            const verifyRes = await fetch(`${API_BASE_URL}/api/v1/integration/rms/payment/verify`, {
-              method: 'POST',
-              headers: freshAuthHeaders,
-              body: JSON.stringify({
-                applicationId: app.id,
-                candidateId: profile.id,
-                orderId: response.razorpay_order_id,
-                paymentId: response.razorpay_payment_id,
-                signature: response.razorpay_signature,
-                paymentType,
-              }),
-            });
-
-            const verifyData = await verifyRes.json().catch(() => ({}));
-
-            if (verifyRes.ok && verifyData.success) {
-              const appGate = isInterviewBookingUnlockedForApplication(app, app.job_posting, 'hr_screening');
-              const followUpNote =
-                paymentType === 'onboarding_fee'
-                  ? 'Your onboarding verification fee is confirmed. Training allocation can now proceed.'
-                  : appGate.unlocked
-                  ? 'Your application is confirmed and ready for interview slot scheduling.'
-                  : 'Your application is confirmed and will now undergo HR Application Screening before interview slot booking opens.';
-              setActionMessage({
-                type: 'success',
-                text: `Payment successfully verified via Razorpay! Ref: ${response.razorpay_payment_id}. ${followUpNote}`,
-              });
-              await loadData(profile.id);
-            } else {
-              setActionMessage({
-                type: 'error',
-                text: verifyData.message || 'Payment signature verification failed. Please contact HR support.',
-              });
-            }
-          } catch (verifyErr: any) {
-            setActionMessage({
-              type: 'error',
-              text: `Network error during payment verification: ${verifyErr.message}`,
-            });
-          } finally {
-            setProcessingAppId(null);
-          }
-        },
-        modal: {
-          ondismiss: () => {
-            setProcessingAppId(null);
-            setActionMessage({
-              type: 'info',
-              text: 'Payment checkout dismissed. Your pending fee obligation remains active.',
-            });
-          },
-        },
-      };
-
-      const rzp = new (window as any).Razorpay(rzpOptions);
-      rzp.on('payment.failed', (failResp: any) => {
-        setProcessingAppId(null);
-        setActionMessage({
-          type: 'error',
-          text: `Payment failed: ${failResp.error?.description || 'Transaction declined by bank'}`,
-        });
+        themeColor: '#047857',
       });
 
-      rzp.open();
+      if (outcome.status === 'redirecting') {
+        return;
+      }
+      if (outcome.status === 'dismissed') {
+        setActionMessage({
+          type: 'info',
+          text: outcome.message || 'Payment checkout dismissed. Your pending fee obligation remains active.',
+        });
+        return;
+      }
+
+      const appGate = isInterviewBookingUnlockedForApplication(app, app.job_posting, 'hr_screening');
+      const followUpNote =
+        paymentType === 'onboarding_fee'
+          ? 'Your onboarding verification fee is confirmed. Training allocation can now proceed.'
+          : appGate.unlocked
+          ? 'Your application is confirmed and ready for interview slot scheduling.'
+          : 'Your application is confirmed and will now undergo HR Application Screening before interview slot booking opens.';
+      setActionMessage({
+        type: 'success',
+        text: `Payment successfully verified via Cashfree! Ref: ${outcome.paymentId || outcome.orderId}. ${followUpNote}`,
+      });
+      await loadData(profile.id);
     } catch (err: any) {
-      setProcessingAppId(null);
       setActionMessage({
         type: 'error',
         text: err.message || 'An unexpected error occurred while launching payment.',
       });
+    } finally {
+      setProcessingAppId(null);
     }
   };
 
@@ -403,8 +390,8 @@ export default function CandidatePayments() {
                       {isOnboarding
                         ? 'Under MAHA-AGRI regulations, the onboarding verification fee must be completed following provisional call letter signature to unlock Stage 8 (Training & Induction).'
                         : isInterviewBookingUnlockedForApplication(app, app.job_posting, 'hr_screening').mode === 'hr_screening'
-                        ? `Your application has been registered with number ${app.application_number}. Complete online payment via Razorpay UPI, Net Banking, or Card to move your application into HR Screening.`
-                        : `Your application has been registered with number ${app.application_number}. Complete online payment via Razorpay UPI, Net Banking, or Card to activate your candidature and unlock interview slot selection.`}
+                        ? `Your application has been registered with number ${app.application_number}. Complete online payment via Cashfree UPI, Net Banking, or Card to move your application into HR Screening.`
+                        : `Your application has been registered with number ${app.application_number}. Complete online payment via Cashfree UPI, Net Banking, or Card to activate your candidature and unlock interview slot selection.`}
                     </p>
 
                     <div className="flex flex-wrap items-center gap-3">

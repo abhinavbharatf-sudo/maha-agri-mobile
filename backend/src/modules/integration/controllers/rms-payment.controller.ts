@@ -1,7 +1,7 @@
 // ============================================================================
 // MAHA-AGRI Government Digital Operations Platform
-// Integration 2: RMS Careers Razorpay Payment Controller (/api/v1/integration/rms/payment)
-// Dedicated recruitment fee endpoints with per-route JWT authorization
+// Integration 2: RMS Careers Online Payment Controller (/api/v1/integration/rms/payment)
+// Supports Cashfree PG (primary) & Razorpay (legacy) with per-route JWT authorization
 // ============================================================================
 
 import { Controller, Post, Body, Headers, Req, HttpCode, HttpStatus, UseGuards } from '@nestjs/common';
@@ -36,6 +36,10 @@ export class CreateRmsOrderDto {
   @IsOptional()
   @IsIn(['application_fee', 'onboarding_fee'])
   paymentType?: 'application_fee' | 'onboarding_fee';
+
+  @IsString()
+  @IsOptional()
+  returnUrl?: string;
 }
 
 export class VerifyRmsPaymentDto {
@@ -53,12 +57,12 @@ export class VerifyRmsPaymentDto {
   orderId!: string;
 
   @IsString()
-  @IsNotEmpty()
-  paymentId!: string;
+  @IsOptional()
+  paymentId?: string;
 
   @IsString()
-  @IsNotEmpty()
-  signature!: string;
+  @IsOptional()
+  signature?: string;
 
   @IsString()
   @IsOptional()
@@ -114,6 +118,7 @@ export class RmsPaymentController {
       customerPhone: body.customerPhone,
       customerEmail: body.customerEmail,
       paymentType: body.paymentType,
+      returnUrl: body.returnUrl,
     });
   }
 
@@ -134,7 +139,7 @@ export class RmsPaymentController {
     });
   }
 
-  // Server-to-server Razorpay callback authenticated strictly via HMAC x-razorpay-signature
+  // Server-to-server Cashfree / Razorpay webhook authenticated strictly via HMAC signature
   @Post('webhooks')
   @HttpCode(HttpStatus.OK)
   async handleWebhook(
