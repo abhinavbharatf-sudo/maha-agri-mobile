@@ -129,6 +129,9 @@ export default function Step1MasterProfile({
       case 'aadhaarNumber': {
         const clean = trimmed.replace(/\D/g, '');
         if (!clean) {
+          if ((data as any)?.aadhaar_hash) {
+            return null; // Already verified in profile
+          }
           return 'Aadhaar number is required.';
         }
         if (clean.length !== 12) {
@@ -347,6 +350,11 @@ export default function Step1MasterProfile({
         clean = prevClean.slice(0, -1);
       }
       finalVal = clean.slice(0, 12);
+      try {
+        if (typeof window !== 'undefined' && cleanVerifiedMobile) {
+          sessionStorage.setItem(`maha_active_aadhaar_${cleanVerifiedMobile}`, finalVal);
+        }
+      } catch {}
     }
     onChange(field, finalVal);
 
@@ -659,25 +667,29 @@ export default function Step1MasterProfile({
     try {
       // Server-side Aadhaar Duplicate Check across mobile numbers
       const cleanAadhaar = (data.aadhaarNumber || '').replace(/\D/g, '').slice(0, 12);
-      const dupCheck = await checkAadhaarDuplicateServer({
-        aadhaarNumber: cleanAadhaar,
-        userId,
-        mobile: cleanVerifiedMobile,
-      });
+      let aadhaarHash = (data as any)?.aadhaar_hash || '';
 
-      if (dupCheck.isDuplicate) {
-        const dupMsg = dupCheck.message || 'This Aadhaar number is already registered with another applicant profile.';
-        setErrors(prev => ({ ...prev, aadhaarNumber: dupMsg }));
-        setFormError(dupMsg);
-        if (fieldRefs.aadhaarNumber.current) {
-          fieldRefs.aadhaarNumber.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          setTimeout(() => fieldRefs.aadhaarNumber.current?.focus(), 150);
+      if (cleanAadhaar.length === 12) {
+        const dupCheck = await checkAadhaarDuplicateServer({
+          aadhaarNumber: cleanAadhaar,
+          userId,
+          mobile: cleanVerifiedMobile,
+        });
+
+        if (dupCheck.isDuplicate) {
+          const dupMsg = dupCheck.message || 'This Aadhaar number is already registered with another applicant profile.';
+          setErrors(prev => ({ ...prev, aadhaarNumber: dupMsg }));
+          setFormError(dupMsg);
+          if (fieldRefs.aadhaarNumber.current) {
+            fieldRefs.aadhaarNumber.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            setTimeout(() => fieldRefs.aadhaarNumber.current?.focus(), 150);
+          }
+          setSaving(false);
+          return;
         }
-        setSaving(false);
-        return;
-      }
 
-      const aadhaarHash = await computeAadhaarHmac(cleanAadhaar);
+        aadhaarHash = await computeAadhaarHmac(cleanAadhaar);
+      }
 
       const normalizedGender = (data.gender || '').toLowerCase() === 'transgender' ? 'other' : (data.gender || '').toLowerCase();
       const payload: Record<string, unknown> = {

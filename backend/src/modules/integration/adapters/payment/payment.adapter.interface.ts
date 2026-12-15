@@ -19,6 +19,7 @@ export interface PaymentOrderParams {
   customerDetails?: PaymentCustomerDetails;
   returnUrl?: string;
   notifyUrl?: string;
+  allowVariableAmount?: boolean;
 }
 
 export interface PaymentOrderResult {
@@ -39,6 +40,7 @@ export interface SignatureVerifyParams {
   paymentId?: string;
   signature?: string;
   applicationId?: string;
+  expectedAmount?: number;
   rawBody?: any;
   headers?: Record<string, string>;
 }

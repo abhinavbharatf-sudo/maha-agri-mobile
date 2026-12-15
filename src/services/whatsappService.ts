@@ -6,8 +6,12 @@
  * Throws explicit configuration errors when WhatsApp API credentials are missing.
  */
 
-import { supabase } from '../lib/supabase/client';
+import { supabase, candidateSupabase } from '../lib/supabase/client';
 import env from '../lib/config/env';
+import {
+  WHATSAPP_TEMPLATE_SLUGS,
+  buildTemplateVariables,
+} from './whatsappTemplates';
 
 export interface DirectOtpResult {
   success: boolean;
@@ -57,7 +61,12 @@ function validateWhatsAppCredentials(): { valid: boolean; error?: string } {
 /**
  * Universal internal helper to call the Supabase Edge Function with Strict Error Guard
  */
-async function callEdgeFunction(phone: string, templateName: string, variables: string[] = []): Promise<DirectOtpResult> {
+async function callEdgeFunction(
+  phone: string,
+  templateName: string,
+  variables: string[] = [],
+  options?: { idempotencyKey?: string; applicationId?: string },
+): Promise<DirectOtpResult> {
   // Strict Credential Guard for BUG 2 Fix
   const credCheck = validateWhatsAppCredentials();
   if (!credCheck.valid) {
@@ -69,12 +78,15 @@ async function callEdgeFunction(phone: string, templateName: string, variables: 
   }
 
   try {
-    const payload = {
+    const payload: Record<string, unknown> = {
       action: 'sendTemplate',
       phone,
       template: templateName,
-      variables
+      type: templateName,
+      variables,
     };
+    if (options?.idempotencyKey) payload.idempotencyKey = options.idempotencyKey;
+    if (options?.applicationId) payload.applicationId = options.applicationId;
 
     console.log(`[WhatsApp Service] Invoking live API for template '${templateName}' to ${phone}`);
     
@@ -173,22 +185,70 @@ export async function sendWelcomeTemplate(phone: string): Promise<DirectOtpResul
 }
 
 /**
- * Send the application submitted confirmation template
+ * Send the application submitted confirmation template (`01_mode_ab_application_receive`).
  */
 export async function sendApplicationSubmittedTemplate(
   phone: string,
   candidateName: string,
   jobTitle: string,
   applicationNumber: string,
+  department = 'MAHA-AGRI',
+  submissionDate?: string | Date,
+  idempotencyKey?: string,
+  applicationId?: string,
 ): Promise<DirectOtpResult> {
   if (!phone?.trim()) return { success: false, error: 'Phone number is required.' };
 
   const recipient = getWhatsAppFormattedPhone(phone);
-  return callEdgeFunction(recipient, 'application_received', [candidateName, jobTitle, applicationNumber]);
+  const vars = buildTemplateVariables(WHATSAPP_TEMPLATE_SLUGS.APPLICATION_RECEIVED, {
+    candidate_name: candidateName,
+    application_number: applicationNumber,
+    job_title: jobTitle,
+    department,
+    submission_date: submissionDate ?? new Date(),
+  });
+  const canonicalKey =
+    idempotencyKey ||
+    (applicationId
+      ? `${WHATSAPP_TEMPLATE_SLUGS.APPLICATION_RECEIVED}:${applicationId}`
+      : applicationNumber
+      ? `${WHATSAPP_TEMPLATE_SLUGS.APPLICATION_RECEIVED}:num:${applicationNumber}`
+      : undefined);
+  return callEdgeFunction(
+    recipient,
+    WHATSAPP_TEMPLATE_SLUGS.APPLICATION_RECEIVED,
+    vars,
+    { idempotencyKey: canonicalKey, applicationId },
+  );
 }
 
 /**
- * Send the interview confirmed confirmation template
+ * Send Mode B HR Screening under-review notification (`02_mode_b_application_under_review`).
+ */
+export async function sendApplicationUnderReviewTemplate(
+  phone: string,
+  candidateName: string,
+  jobTitle: string,
+  applicationNumber: string,
+  idempotencyKey?: string,
+): Promise<DirectOtpResult> {
+  if (!phone?.trim()) return { success: false, error: 'Phone number is required.' };
+  const recipient = getWhatsAppFormattedPhone(phone);
+  const vars = buildTemplateVariables(WHATSAPP_TEMPLATE_SLUGS.APPLICATION_UNDER_REVIEW, {
+    candidate_name: candidateName,
+    job_title: jobTitle,
+    application_number: applicationNumber,
+  });
+  return callEdgeFunction(
+    recipient,
+    WHATSAPP_TEMPLATE_SLUGS.APPLICATION_UNDER_REVIEW,
+    vars,
+    { idempotencyKey: idempotencyKey || (applicationNumber ? `app_under_review_${applicationNumber}` : undefined) },
+  );
+}
+
+/**
+ * Send the interview confirmed confirmation template (`09_mode_ab_interview_slot_booking_confirmation`).
  */
 export async function sendInterviewConfirmedTemplate(
   phone: string,
@@ -196,16 +256,23 @@ export async function sendInterviewConfirmedTemplate(
   jobTitle: string,
   date: string,
   time: string,
-  venueOrLink: string,
+  applicationNumberOrVenue: string,
 ): Promise<DirectOtpResult> {
   if (!phone?.trim()) return { success: false, error: 'Phone number is required.' };
 
   const recipient = getWhatsAppFormattedPhone(phone);
-  return callEdgeFunction(recipient, 'interview_schedule', [candidateName, jobTitle, date, time, venueOrLink]);
+  const vars = buildTemplateVariables(WHATSAPP_TEMPLATE_SLUGS.INTERVIEW_BOOKING_CONFIRMED, {
+    candidate_name: candidateName,
+    job_title: jobTitle,
+    application_number: applicationNumberOrVenue,
+    interview_date: date,
+    interview_time: time,
+  });
+  return callEdgeFunction(recipient, WHATSAPP_TEMPLATE_SLUGS.INTERVIEW_BOOKING_CONFIRMED, vars);
 }
 
 /**
- * Send automated interview reminder (1-day, 3-hour, or 10-minute in Asia/Kolkata timezone)
+ * Send automated interview reminder (uses `10_mode_ab_interview_reminder_24_hours` or `11_mode_ab_interview_joining_link`).
  */
 export async function sendInterviewReminderTemplate(
   phone: string,
@@ -215,21 +282,34 @@ export async function sendInterviewReminderTemplate(
   time: string,
   reminderType: '1-day' | '3-hour' | '10-minute',
   meetLink: string,
+  applicationNumber = 'N/A',
 ): Promise<DirectOtpResult> {
   if (!phone?.trim()) return { success: false, error: 'Phone number is required.' };
 
   const recipient = getWhatsAppFormattedPhone(phone);
-  return callEdgeFunction(recipient, `interview_reminder_${reminderType.replace('-', '_')}`, [
-    candidateName,
-    jobTitle,
-    date,
-    time,
-    meetLink || 'Google Meet link provided in portal'
-  ]);
+  if (reminderType === '1-day') {
+    const vars = buildTemplateVariables(WHATSAPP_TEMPLATE_SLUGS.INTERVIEW_REMINDER_24H, {
+      candidate_name: candidateName,
+      job_title: jobTitle,
+      application_number: applicationNumber,
+      interview_date: date,
+      interview_time: time,
+    });
+    return callEdgeFunction(recipient, WHATSAPP_TEMPLATE_SLUGS.INTERVIEW_REMINDER_24H, vars);
+  }
+  const vars = buildTemplateVariables(WHATSAPP_TEMPLATE_SLUGS.INTERVIEW_JOINING_LINK, {
+    candidate_name: candidateName,
+    job_title: jobTitle,
+    application_number: applicationNumber,
+    interview_date: date,
+    interview_time: time,
+    meet_link: meetLink || 'Available in Candidate Dashboard',
+  });
+  return callEdgeFunction(recipient, WHATSAPP_TEMPLATE_SLUGS.INTERVIEW_JOINING_LINK, vars);
 }
 
 /**
- * Send reschedule confirmation template
+ * Send reschedule confirmation template (`12_mode_ab_interview_rescheduled_confirmation`).
  */
 export async function sendRescheduleConfirmedTemplate(
   phone: string,
@@ -237,18 +317,94 @@ export async function sendRescheduleConfirmedTemplate(
   jobTitle: string,
   newDate: string,
   newTime: string,
-  meetLink: string,
+  applicationNumber = 'N/A',
 ): Promise<DirectOtpResult> {
   if (!phone?.trim()) return { success: false, error: 'Phone number is required.' };
 
   const recipient = getWhatsAppFormattedPhone(phone);
-  return callEdgeFunction(recipient, 'interview_rescheduled', [
-    candidateName,
-    jobTitle,
-    newDate,
-    newTime,
-    meetLink || 'Google Meet link provided in portal'
-  ]);
+  const vars = buildTemplateVariables(WHATSAPP_TEMPLATE_SLUGS.INTERVIEW_RESCHEDULED, {
+    candidate_name: candidateName,
+    job_title: jobTitle,
+    application_number: applicationNumber,
+    new_date: newDate,
+    new_time: newTime,
+  });
+  return callEdgeFunction(recipient, WHATSAPP_TEMPLATE_SLUGS.INTERVIEW_RESCHEDULED, vars);
+}
+
+/**
+ * Dispatches any immediately due (`scheduled_for <= now()`) rows in `public.rms_notification_queue`
+ * for the given `applicationId` via the hardened `dispatchEntityNotification` Edge action.
+ * Authenticated as either the owning candidate OR active HR/Admin staff. Non-blocking safe helper.
+ */
+export async function dispatchEntityNotifications(
+  applicationId: string,
+  explicitAccessToken?: string,
+): Promise<DirectOtpResult & { dispatched?: number; failed?: number }> {
+  const credCheck = validateWhatsAppCredentials();
+  if (!credCheck.valid) {
+    return {
+      success: false,
+      configError: true,
+      error: credCheck.error || 'WhatsApp API configuration error.',
+    };
+  }
+  if (!applicationId?.trim()) {
+    return { success: false, error: 'applicationId is required.' };
+  }
+
+  let token = explicitAccessToken?.trim() || '';
+  if (!token) {
+    try {
+      const candSess = (await candidateSupabase.auth.getSession()).data.session;
+      token = candSess?.access_token || '';
+      if (!token) {
+        const staffSess = (await supabase.auth.getSession()).data.session;
+        token = staffSess?.access_token || '';
+      }
+    } catch {
+      // Fallback handled below
+    }
+  }
+
+  if (!token) {
+    return { success: false, error: 'Authenticated session token required.' };
+  }
+
+  try {
+    const endpoint = `${env.supabaseUrl.replace(/\/$/, '')}/functions/v1/whatsapp`;
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        apikey: env.supabaseAnonKey,
+      },
+      body: JSON.stringify({
+        action: 'dispatchEntityNotification',
+        application_id: applicationId.trim(),
+      }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data?.success === false) {
+      return {
+        success: false,
+        error: data?.error || `Entity notification dispatch failed (HTTP ${response.status})`,
+      };
+    }
+    return {
+      success: true,
+      sent: (data?.dispatched ?? 0) > 0,
+      dispatched: data?.dispatched ?? 0,
+      failed: data?.failed ?? 0,
+    };
+  } catch (err) {
+    const errorDetail = err instanceof Error ? err.message : String(err);
+    return {
+      success: false,
+      error: `WhatsApp Gateway Unreachable: ${errorDetail}`,
+    };
+  }
 }
 
 /**
@@ -289,4 +445,85 @@ export async function sendOnboardingPaymentWindowTemplate(
     amount,
     paymentDeadlineFormatted
   ]);
+}
+
+export interface SendInterviewInvitationPayload {
+  applicationId: string;
+  notes?: string;
+  bookingUrl?: string;
+  accessToken?: string;
+}
+
+export interface SendInterviewInvitationResponse extends DirectOtpResult {
+  invitation_id?: string;
+  invite_token?: string;
+  expires_at?: string | null;
+  invitation_status?: string;
+  screening_status?: string;
+}
+
+/**
+ * Dispatches an HR/Admin authenticated WhatsApp Interview Invitation via the `whatsapp` Edge Function.
+ * Enforces fail-closed credential and Bearer JWT checks.
+ */
+export async function sendInterviewInvitationAction(
+  payload: SendInterviewInvitationPayload
+): Promise<SendInterviewInvitationResponse> {
+  const credCheck = validateWhatsAppCredentials();
+  if (!credCheck.valid) {
+    return {
+      success: false,
+      configError: true,
+      error: credCheck.error || 'WhatsApp API configuration error.',
+    };
+  }
+
+  if (!payload.accessToken) {
+    return {
+      success: false,
+      error: 'HR or Admin authentication token is required to dispatch an interview invitation.',
+    };
+  }
+
+  try {
+    const endpoint = `${env.supabaseUrl.replace(/\/$/, '')}/functions/v1/whatsapp`;
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${payload.accessToken}`,
+        apikey: env.supabaseAnonKey,
+      },
+      body: JSON.stringify({
+        action: 'sendInterviewInvitation',
+        application_id: payload.applicationId,
+        notes: payload.notes || null,
+        booking_url: payload.bookingUrl || undefined,
+      }),
+    });
+
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data?.success === false) {
+      return {
+        success: false,
+        error: data?.error || `Interview invitation dispatch failed (HTTP ${response.status})`,
+      };
+    }
+
+    return {
+      success: true,
+      sent: true,
+      invitation_id: data?.invitation_id,
+      invite_token: data?.invite_token,
+      expires_at: data?.expires_at ?? null,
+      invitation_status: data?.invitation_status,
+      screening_status: data?.screening_status,
+    };
+  } catch (err) {
+    const errorDetail = err instanceof Error ? err.message : String(err);
+    return {
+      success: false,
+      error: `WhatsApp Gateway Unreachable: ${errorDetail}`,
+    };
+  }
 }

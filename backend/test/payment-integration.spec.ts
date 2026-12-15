@@ -135,7 +135,12 @@ describe('PaymentGatewayService Enterprise Test Suite', () => {
     });
 
     it('should verify Razorpay payment signature successfully', async () => {
-      const orderRes = await paymentService.createOrder({ amount: 500, receipt: 'rcpt_soil_001' });
+      const orderRes = await paymentService.createOrder({
+        amount: 500,
+        receipt: 'rcpt_soil_001',
+        customerName: 'Soil Test Candidate',
+        customerPhone: '9876543210',
+      });
       const orderId = orderRes.data.orderId;
 
       const verifyRes = await paymentService.verifyPayment({

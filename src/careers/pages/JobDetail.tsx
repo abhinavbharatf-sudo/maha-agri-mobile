@@ -14,6 +14,7 @@ import type {
 } from '../lib/types';
 import { useCandidateAuth } from '../lib/CandidateAuthContext';
 import { isDummyOtpMode } from '../lib/dummyOtp';
+import { isInterviewBookingUnlockedForApplication } from '../lib/recruitmentLifecycle';
 import OTPLoginModal from '../components/OTPLoginModal';
 import { trackJobView } from '../../crm/lib/api';
 import JobDetailContent from '../components/JobDetailContent';
@@ -35,7 +36,7 @@ export default function JobDetail() {
   // Digital acknowledgement checkbox
   const [acknowledged, setAcknowledged] = useState(false);
   const [showDialog, setShowDialog] = useState(false);
-  const [ackHighlight, setAckHighlight] = useState(false);
+  const [ackHighlight] = useState(false);
   const [isSubmittingDeclaration, setIsSubmittingDeclaration] = useState(false);
 
   const ackRef = useRef<HTMLDivElement>(null);
@@ -139,7 +140,11 @@ export default function JobDetail() {
   const proceedToApplication = useCallback(() => {
     if (!job?.id) return;
     if (existingApp && !existingApp.is_trashed) {
-      if (['interview_slot_pending', 'interview_scheduled'].includes(existingApp.status)) {
+      const canOpenInterviews =
+        existingApp.status === 'interview_scheduled' ||
+        (existingApp.status === 'interview_slot_pending' &&
+          isInterviewBookingUnlockedForApplication(existingApp, job, 'hr_screening').unlocked);
+      if (canOpenInterviews) {
         navigate('/candidate/interviews');
       } else {
         navigate('/candidate/applications');
@@ -154,11 +159,15 @@ export default function JobDetail() {
     }
 
     setOtpOpen(true);
-  }, [existingApp, isClosed, navigate, user?.id, verifiedMobile, job?.id]);
+  }, [existingApp, isClosed, navigate, user?.id, verifiedMobile, job]);
 
   const handleApply = useCallback(() => {
     if (existingApp && !existingApp.is_trashed) {
-      if (['interview_slot_pending', 'interview_scheduled'].includes(existingApp.status)) {
+      const canOpenInterviews =
+        existingApp.status === 'interview_scheduled' ||
+        (existingApp.status === 'interview_slot_pending' &&
+          isInterviewBookingUnlockedForApplication(existingApp, job, 'hr_screening').unlocked);
+      if (canOpenInterviews) {
         navigate('/candidate/interviews');
       } else {
         navigate('/candidate/applications');

@@ -31,6 +31,21 @@ import Step4Confirmation from './steps/Step4Confirmation';
 import JobDetailsModal from './JobDetailsModal';
 import { submitCandidateApplication, saveCandidateDraft, loadCandidateDraft } from './api';
 
+/**
+ * Detects whether a candidate name string is a system-generated synthetic placeholder
+ * (e.g., 'Candidate 4456', 'Candidate 3111', 'Candidate', 'ABF-CAND-000085', or 'Account').
+ * Synthetic placeholders must NEVER be treated or displayed as a candidate's genuine full name.
+ */
+export function isSyntheticCandidateName(name?: string | null): boolean {
+  if (!name || typeof name !== 'string') return true;
+  const trimmed = name.trim();
+  if (!trimmed) return true;
+  if (/^Candidate(\s+\d+)?$/i.test(trimmed)) return true;
+  if (/^ABF-CAND-\d+$/i.test(trimmed)) return true;
+  if (/^Account$/i.test(trimmed)) return true;
+  return false;
+}
+
 interface CandidateApplyWizardProps {
   jobId?: string;
 }
@@ -188,13 +203,28 @@ export default function CandidateApplyWizard({ jobId: propJobId }: CandidateAppl
         }
       } catch {}
 
+      // Retrieve session cached master profile (preserves unmasked Aadhaar and gender across refreshes)
+      let cachedMaster: Partial<MasterProfileFormData> = {};
+      try {
+        if (typeof window !== 'undefined' && cleanMobile) {
+          const rawMaster = sessionStorage.getItem(`maha_active_master_profile_${cleanMobile}`);
+          if (rawMaster) cachedMaster = JSON.parse(rawMaster);
+        }
+      } catch {}
+
+      const genuineProfileName = isProfileMatching && !isSyntheticCandidateName(profile?.full_name) ? (profile?.full_name || '').trim() : '';
+      const genuineCachedName = !isSyntheticCandidateName(cachedMaster.fullName) ? (cachedMaster.fullName || '').trim() : '';
+      const genuineStateName = !isSyntheticCandidateName(state.masterProfile.fullName) ? (state.masterProfile.fullName || '').trim() : '';
+      const authoritativeFullName = genuineProfileName || genuineCachedName || genuineStateName || '';
+
       const freshCandidateState: PortalWizardState = {
         ...INITIAL_WIZARD_STATE,
         masterProfile: {
           ...INITIAL_WIZARD_STATE.masterProfile,
-          fullName: isProfileMatching ? (profile?.full_name || state.masterProfile.fullName || '') : (state.masterProfile.fullName || ''),
-          dateOfBirth: isProfileMatching ? (profile?.date_of_birth || state.masterProfile.dateOfBirth || '') : (state.masterProfile.dateOfBirth || ''),
-          gender: isProfileMatching ? (profile?.gender || state.masterProfile.gender || '') : (state.masterProfile.gender || ''),
+          fullName: authoritativeFullName,
+          dateOfBirth: isProfileMatching ? (profile?.date_of_birth || cachedMaster.dateOfBirth || state.masterProfile.dateOfBirth || '') : (cachedMaster.dateOfBirth || state.masterProfile.dateOfBirth || ''),
+          gender: isProfileMatching ? (profile?.gender || cachedMaster.gender || state.masterProfile.gender || '') : (cachedMaster.gender || state.masterProfile.gender || ''),
+          aadhaarNumber: cachedMaster.aadhaarNumber || state.masterProfile.aadhaarNumber || '',
           mobile: cleanMobile,
           alternateMobile: isProfileMatching ? (profile?.alternate_mobile || profile?.emergency_mobile || (profile as any)?.alternate_mobile || state.masterProfile.alternateMobile || '') : (state.masterProfile.alternateMobile || ''),
           casteCategory: isProfileMatching ? (profile?.caste_category || state.masterProfile.casteCategory || '') : (state.masterProfile.casteCategory || ''),
@@ -228,7 +258,7 @@ export default function CandidateApplyWizard({ jobId: propJobId }: CandidateAppl
 
       // 3. Authoritatively load this specific candidate's application or draft
       if (job?.id) {
-        getExistingApplication(activeCandidateKey, job.id)
+        getExistingApplication(activeCandidateKey, job.id, cleanMobile)
           .then(res => {
             if (!isCurrent) return;
             if (res.data && !res.data.is_trashed) {
@@ -244,6 +274,12 @@ export default function CandidateApplyWizard({ jobId: propJobId }: CandidateAppl
                     masterProfile: {
                       ...freshCandidateState.masterProfile,
                       ...(appData.master_profile || {}),
+                      fullName: (() => {
+                        const genuineDraftName = !isSyntheticCandidateName(appData.master_profile?.fullName) ? (appData.master_profile.fullName || '').trim() : '';
+                        return authoritativeFullName || genuineDraftName || '';
+                      })(),
+                      gender: (cachedMaster.gender || freshCandidateState.masterProfile.gender || appData.master_profile?.gender || ''),
+                      aadhaarNumber: (cachedMaster.aadhaarNumber || state.masterProfile.aadhaarNumber || (appData.master_profile?.aadhaarNumber && !appData.master_profile.aadhaarNumber.startsWith('X') ? appData.master_profile.aadhaarNumber : '')),
                       consentGiven: false, // Mandatory: Keep unclicked/unchecked by default on Step 1
                       mobile: cleanMobile,
                     },
@@ -272,6 +308,10 @@ export default function CandidateApplyWizard({ jobId: propJobId }: CandidateAppl
                     masterProfile: {
                       ...freshCandidateState.masterProfile,
                       ...(draft.masterProfile || {}),
+                      fullName: (() => {
+                        const genuineDraftName = !isSyntheticCandidateName(draft.masterProfile?.fullName) ? (draft.masterProfile.fullName || '').trim() : '';
+                        return authoritativeFullName || genuineDraftName || '';
+                      })(),
                       consentGiven: false, // Mandatory: Keep unclicked/unchecked by default on Step 1
                       mobile: cleanMobile,
                     },
@@ -319,12 +359,18 @@ export default function CandidateApplyWizard({ jobId: propJobId }: CandidateAppl
     ) {
       const activeProf = profile;
       setState(prev => {
+        const genuineActiveProfName = !isSyntheticCandidateName(activeProf.full_name) ? (activeProf.full_name || '').trim() : '';
+        const currentIsSyntheticOrEmpty = isSyntheticCandidateName(prev.masterProfile.fullName);
+        const resolvedFullName = currentIsSyntheticOrEmpty
+          ? genuineActiveProfName
+          : (prev.masterProfile.fullName || genuineActiveProfName);
+
         // Only fill demographic fields if currently empty
         return {
           ...prev,
           masterProfile: {
             ...prev.masterProfile,
-            fullName: prev.masterProfile.fullName || activeProf.full_name || '',
+            fullName: resolvedFullName,
             dateOfBirth: prev.masterProfile.dateOfBirth || activeProf.date_of_birth || '',
             gender: prev.masterProfile.gender || activeProf.gender || '',
             mobile: activeProf.mobile || prev.masterProfile.mobile,
@@ -364,13 +410,23 @@ export default function CandidateApplyWizard({ jobId: propJobId }: CandidateAppl
       if (field === 'gender' && !value && prev.masterProfile.gender) {
         return prev;
       }
-      return {
+      const updated = {
         ...prev,
         masterProfile: {
           ...prev.masterProfile,
           [field]: value,
         },
       };
+
+      // Persist to session cache so user input is never lost on refresh
+      try {
+        const cleanMobile = (prev.masterProfile.mobile || '').replace(/\D/g, '').slice(-10);
+        if (typeof window !== 'undefined' && cleanMobile) {
+          sessionStorage.setItem(`maha_active_master_profile_${cleanMobile}`, JSON.stringify(updated.masterProfile));
+        }
+      } catch {}
+
+      return updated;
     });
   }, []);
 
@@ -726,7 +782,7 @@ export default function CandidateApplyWizard({ jobId: propJobId }: CandidateAppl
           <Step4Confirmation
             applicationNumber={state.submittedAppNumber || existingApp?.application_number || ''}
             applicationId={state.submittedAppId || existingApp?.id || ''}
-            submittedAt={state.submittedAt || existingApp?.created_at || null}
+            submittedAt={state.submittedAt || existingApp?.submitted_at || null}
             status={state.submittedStatus || existingApp?.status || (Number(job.application_fee_amount ?? 0) > 0 ? 'payment_pending' : 'submitted')}
             applicationFeeAmount={Number(job.application_fee_amount ?? 0)}
             job={job}
@@ -813,7 +869,7 @@ export default function CandidateApplyWizard({ jobId: propJobId }: CandidateAppl
                     title="Candidate account menu"
                   >
                     <div className="w-6 h-6 rounded-full bg-[#102a43] text-white flex items-center justify-center font-bold text-[11px] shrink-0">
-                      {profile?.full_name ? profile.full_name.trim().charAt(0).toUpperCase() : 'C'}
+                      {profile?.full_name && !isSyntheticCandidateName(profile.full_name) ? profile.full_name.trim().charAt(0).toUpperCase() : 'C'}
                     </div>
                     {profileLoading ? (
                       <span className="inline-flex items-center gap-1 text-slate-500 text-xs">
@@ -822,7 +878,7 @@ export default function CandidateApplyWizard({ jobId: propJobId }: CandidateAppl
                       </span>
                     ) : (
                       <span className="max-w-[150px] truncate font-bold text-[#102a43]">
-                        {profile?.full_name
+                        {profile?.full_name && !isSyntheticCandidateName(profile.full_name)
                           ? profile.full_name
                           : (verifiedMobile ? `+91 ${verifiedMobile.slice(-10)}` : 'Account')}
                       </span>
@@ -841,11 +897,11 @@ export default function CandidateApplyWizard({ jobId: propJobId }: CandidateAppl
                         <div className="px-3.5 py-2.5 border-b border-slate-100 bg-slate-50/70">
                           <div className="flex items-center gap-2.5">
                             <div className="w-8 h-8 rounded-full bg-[#102a43] text-white flex items-center justify-center font-bold text-xs shrink-0">
-                              {profile?.full_name ? profile.full_name.charAt(0).toUpperCase() : 'C'}
+                              {profile?.full_name && !isSyntheticCandidateName(profile.full_name) ? profile.full_name.charAt(0).toUpperCase() : 'C'}
                             </div>
                             <div className="min-w-0 flex-1">
                               <p className="font-bold text-[#102a43] truncate text-xs">
-                                {profile?.full_name || 'Candidate'}
+                                {isSyntheticCandidateName(profile?.full_name) ? 'Candidate' : (profile?.full_name || 'Candidate')}
                               </p>
                               {profile?.candidate_id && (
                                 <p

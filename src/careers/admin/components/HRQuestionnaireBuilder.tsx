@@ -1,8 +1,8 @@
 import { useState, useMemo } from 'react';
 import {
   Plus, Trash2, ArrowUp, ArrowDown, Eye, EyeOff, CheckCircle2,
-  AlertCircle, Copy, HelpCircle, Save, X,
-  History, ShieldCheck, ChevronDown, Sparkles
+  AlertCircle, Copy, Save, X,
+  History, ShieldCheck, Sparkles
 } from 'lucide-react';
 import type { RmsJobPosting, JobQuestionnaire, JobQuestion, QuestionType, QuestionOption, QuestionnaireSection, QuestionnaireVersionSnapshot } from '../../lib/types';
 

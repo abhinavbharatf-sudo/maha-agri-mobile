@@ -8,6 +8,7 @@ import JobDetail from './pages/JobDetail';
 import Apply from './pages/Apply';
 import ApplicationSuccess from './pages/ApplicationSuccess';
 import CandidateApplyWizard from './portal/CandidateApplyWizard';
+import InterviewBookingConfirmationPage from './portal/InterviewBookingConfirmationPage';
 
 // Candidate dashboard
 import CandidateDashboardLayout from './dashboard/CandidateDashboardLayout';
@@ -57,6 +58,8 @@ export default function CareerRoutes() {
       <Route path="/careers/apply/success/:applicationId"  element={<ApplicationSuccess />} />
       {/* Isolated Candidate Portal Route */}
       <Route path="/careers/portal/apply/:jobId"           element={withLayout(<CandidateApplyWizard />)} />
+      {/* Dedicated Interview Booking Confirmation Page */}
+      <Route path="/careers/interview/confirmation/:bookingId" element={withLayout(<InterviewBookingConfirmationPage />)} />
 
       {/* Candidate dashboard */}
       <Route path="/candidate" element={<CandidateDashboardLayout />}>

@@ -1,148 +1,239 @@
-import { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
-import { motion } from 'framer-motion';
-import { CheckCircle, ArrowRight, Bell, FileText, IndianRupee, Clock, CreditCard } from 'lucide-react';
-import { getApplication } from '../lib/api';
-import type { RmsApplicationWithDetails } from '../lib/types';
+import { useEffect, useMemo, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import { Loader2, AlertCircle } from 'lucide-react';
+import { getApplication, getMyInterviewBooking, getMyPayments } from '../lib/api';
+import { isInterviewBookingUnlockedForApplication } from '../lib/recruitmentLifecycle';
+import { buildCandidateConfirmationJourney } from '../lib/confirmationJourney';
+import ConfirmationJourneySection from '../components/ConfirmationJourneySection';
+import ConfirmedInterviewCard from '../components/ConfirmedInterviewCard';
+import type { RmsApplicationWithDetails, RmsInterviewBooking, RmsInterviewSlot, RmsPayment } from '../lib/types';
+
+function resolveCleanProjectName(department?: string | null): string | null {
+  if (!department || typeof department !== 'string') return null;
+  const trimmed = department.trim();
+  const lower = trimmed.toLowerCase();
+  if (!trimmed || lower === 'n/a' || lower === 'no project' || lower === 'none' || lower === 'null') {
+    return null;
+  }
+  return trimmed;
+}
 
 export default function ApplicationSuccess() {
   const { applicationId } = useParams<{ applicationId: string }>();
+  const navigate = useNavigate();
+
   const [app, setApp] = useState<RmsApplicationWithDetails | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [interviewBooking, setInterviewBooking] = useState<
+    (RmsInterviewBooking & { slot?: RmsInterviewSlot }) | null
+  >(null);
+  const [hasVerifiedPayment, setHasVerifiedPayment] = useState<boolean>(false);
+  const [latestFeePayment, setLatestFeePayment] = useState<RmsPayment | null>(null);
 
   useEffect(() => {
-    if (applicationId) getApplication(applicationId).then(r => setApp(r.data));
+    let active = true;
+    async function load() {
+      if (!applicationId) {
+        setLoadError('Application reference could not be located.');
+        setLoading(false);
+        return;
+      }
+      setLoading(true);
+      setLoadError(null);
+      try {
+        const [{ data: appData, error: appErr }, { data: bookingData }] = await Promise.all([
+          getApplication(applicationId),
+          getMyInterviewBooking(applicationId),
+        ]);
+        if (!active) return;
+        if (appErr || !appData) {
+          setLoadError('Unable to load your application details right now.');
+          setLoading(false);
+          return;
+        }
+        setApp(appData);
+        if (bookingData) setInterviewBooking(bookingData);
+
+        const fee = Number(appData.job_posting?.application_fee_amount ?? 0);
+        if (fee > 0 && appData.candidate_id) {
+          try {
+            const payRes = await getMyPayments(appData.candidate_id);
+            const appPays = (payRes.data || []).filter(
+              p =>
+                (p.application_id === appData.id || (p.application as any)?.id === appData.id) &&
+                (!p.payment_type || p.payment_type === 'application_fee')
+            );
+            const matched =
+              appPays.find(p => p.status === 'success' || p.status === 'waived') ||
+              appPays[0] ||
+              null;
+            if (active && matched) {
+              setLatestFeePayment(matched);
+              if (matched.status === 'success' || matched.status === 'waived') {
+                setHasVerifiedPayment(true);
+              }
+            }
+          } catch {
+            // Fall back cleanly to application status
+          }
+        }
+      } catch {
+        if (active) {
+          setLoadError('Unable to load your application details right now.');
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    load();
+    return () => {
+      active = false;
+    };
   }, [applicationId]);
 
-  const isPaymentPending =
-    app?.status === 'payment_pending' ||
-    Boolean(
-      app?.job_posting?.application_fee_amount &&
-        Number(app.job_posting.application_fee_amount) > 0 &&
-        app?.status !== 'submitted'
-    );
+  const paidOrSubmittedStatuses = useMemo(
+    () =>
+      new Set([
+        'submitted',
+        'payment_successful',
+        'under_review',
+        'interview_slot_pending',
+        'interview_scheduled',
+        'interview_completed',
+        'documents_pending',
+        'documents_verified',
+        'selected',
+        'wait_list',
+        'appointment_issued',
+        'onboarding_pending',
+        'completed',
+      ]),
+    []
+  );
 
   const feeAmount = Number(app?.job_posting?.application_fee_amount ?? 0);
+  const isPaymentVerified =
+    feeAmount === 0 ||
+    hasVerifiedPayment ||
+    Boolean(app?.status && app.status !== 'payment_pending' && paidOrSubmittedStatuses.has(app.status));
+
+  const bookingGate = useMemo(
+    () =>
+      app
+        ? isInterviewBookingUnlockedForApplication(app, app.job_posting, 'hr_screening')
+        : null,
+    [app]
+  );
+
+  const journey = useMemo(
+    () =>
+      app
+        ? buildCandidateConfirmationJourney({
+            application: app,
+            job: app.job_posting,
+            isPaymentVerified,
+            latestFeePayment,
+            interviewBooking,
+          })
+        : null,
+    [app, isPaymentVerified, latestFeePayment, interviewBooking]
+  );
+
+  const canBookInterviewDirectly = Boolean(
+    journey && bookingGate && journey.canBookInterview && bookingGate.unlocked
+  );
+
+  const formattedTimestamp = useMemo(() => {
+    const raw = app?.submitted_at || app?.created_at;
+    if (!raw) {
+      return new Date().toLocaleString('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      });
+    }
+    return new Date(raw).toLocaleString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+  }, [app?.submitted_at, app?.created_at]);
+
+  const projectName = resolveCleanProjectName(app?.job_posting?.department);
 
   return (
-    <div className="min-h-screen bg-primary-50/60 flex items-center justify-center p-4">
-      <motion.div
-        initial={{ opacity: 0, scale: 0.95, y: 16 }}
-        animate={{ opacity: 1, scale: 1, y: 0 }}
-        transition={{ duration: 0.5 }}
-        className="bg-white rounded-2xl shadow-xl border border-primary-100 max-w-lg w-full p-10 text-center"
-      >
-        <motion.div
-          initial={{ scale: 0 }}
-          animate={{ scale: 1 }}
-          transition={{ type: 'spring', delay: 0.2 }}
-          className={`w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-6 ${
-            isPaymentPending ? 'bg-amber-100' : 'bg-emerald-100'
-          }`}
-        >
-          {isPaymentPending ? (
-            <Clock className="w-11 h-11 text-amber-600" />
-          ) : (
-            <CheckCircle className="w-11 h-11 text-emerald-500" />
-          )}
-        </motion.div>
-
-        <h1 className="text-2xl font-bold text-primary-900 mb-2">
-          {isPaymentPending ? 'Application Registered — Payment Pending' : 'Application Submitted!'}
-        </h1>
-        <p className="text-primary-600 mb-6">
-          {isPaymentPending ? (
-            <>
-              Your application for <strong>{app?.job_posting?.title ?? 'this position'}</strong> has been registered. Please complete the application fee payment to finalize your submission.
-            </>
-          ) : (
-            <>
-              Your application for <strong>{app?.job_posting?.title ?? 'this position'}</strong> has been received successfully.
-            </>
-          )}
-        </p>
-
-        {app && (
-          <div className="bg-primary-50 rounded-xl p-4 mb-6 text-left">
-            <div className="flex justify-between text-sm mb-2">
-              <span className="text-primary-500">Application No.</span>
-              <span className="font-bold text-primary-900 tracking-wider font-mono">{app.application_number}</span>
+    <div className="min-h-screen bg-[#f0f4f8] py-8 sm:py-10 px-4 sm:px-6">
+      <div className="max-w-xl mx-auto">
+        {loading ? (
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-10 text-center space-y-3">
+            <Loader2 className="w-8 h-8 animate-spin text-emerald-600 mx-auto" />
+            <p className="text-sm font-semibold text-[#102a43]">
+              Loading your application confirmation...
+            </p>
+          </div>
+        ) : loadError || !app || !journey ? (
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-8 text-center space-y-4">
+            <div className="w-12 h-12 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+              <AlertCircle className="w-6 h-6" />
             </div>
-            <div className="flex justify-between text-sm mb-2">
-              <span className="text-primary-500">Position</span>
-              <span className="font-semibold text-primary-800">{app.job_posting?.title}</span>
-            </div>
-            <div className="flex justify-between text-sm">
-              <span className="text-primary-500">Status</span>
-              {isPaymentPending ? (
-                <span className="font-bold text-amber-800 bg-amber-100/80 px-2.5 py-0.5 rounded-full text-xs uppercase tracking-wide">
-                  Payment Pending
-                </span>
-              ) : (
-                <span className="font-semibold text-blue-700">Submitted</span>
-              )}
+            <h1 className="text-lg font-bold text-[#102a43]">
+              Application Details Unavailable
+            </h1>
+            <p className="text-xs sm:text-sm text-[#486581]">
+              {loadError || 'We could not retrieve this application summary right now.'}
+            </p>
+            <div className="flex flex-col gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => navigate('/candidate/dashboard')}
+                className="w-full py-3 bg-[#102a43] hover:bg-[#1b3a5b] text-white text-sm font-bold rounded-xl transition-colors cursor-pointer"
+              >
+                Go to Candidate Dashboard
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/candidate/applications')}
+                className="w-full py-2.5 border border-slate-300 text-[#102a43] text-sm font-semibold rounded-xl hover:bg-slate-50 transition-colors cursor-pointer"
+              >
+                View My Applications
+              </button>
             </div>
           </div>
+        ) : (
+          <ConfirmationJourneySection
+            applicationNumber={app.application_number || 'PENDING'}
+            jobTitle={app.job_posting?.title || 'Position Application'}
+            projectName={projectName}
+            formattedTimestamp={formattedTimestamp}
+            journey={journey}
+            feeAmount={feeAmount}
+            onProceedToPayment={() => navigate('/candidate/payments')}
+            onBookSlot={
+              canBookInterviewDirectly
+                ? () => navigate('/candidate/interviews')
+                : undefined
+            }
+            onGoToDashboard={() => navigate('/candidate/dashboard')}
+            onViewApplications={() => navigate('/candidate/applications')}
+            bookedDetailsSlot={
+              interviewBooking ? (
+                <ConfirmedInterviewCard
+                  booking={interviewBooking}
+                  jobTitle={app.job_posting?.title || 'Position Application'}
+                  applicationNumber={app.application_number || 'PENDING'}
+                />
+              ) : undefined
+            }
+          />
         )}
-
-        <div className="space-y-3 mb-8">
-          {isPaymentPending ? (
-            <>
-              <div className="flex items-center gap-3 p-3 bg-amber-50 rounded-lg text-sm text-amber-800">
-                <IndianRupee className="w-4 h-4 shrink-0 text-amber-600" />
-                <span>
-                  Application fee of <strong>₹{feeAmount.toLocaleString('en-IN')}</strong> is required to activate your candidature.
-                </span>
-              </div>
-              <div className="flex items-center gap-3 p-3 bg-blue-50 rounded-lg text-sm text-blue-700">
-                <Bell className="w-4 h-4 shrink-0" />
-                A WhatsApp confirmation notification will be dispatched immediately once payment is confirmed.
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="flex items-center gap-3 p-3 bg-blue-50 rounded-lg text-sm text-blue-700">
-                <Bell className="w-4 h-4 shrink-0" />
-                You will receive WhatsApp and email notifications at every stage.
-              </div>
-              <div className="flex items-center gap-3 p-3 bg-primary-50 rounded-lg text-sm text-primary-700">
-                <FileText className="w-4 h-4 shrink-0" />
-                Track your application status from your dashboard.
-              </div>
-            </>
-          )}
-        </div>
-
-        <div className="flex flex-col sm:flex-row gap-3">
-          {isPaymentPending ? (
-            <Link
-              to="/candidate/payments"
-              className="flex-1 flex items-center justify-center gap-2 py-3 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl transition-colors shadow-sm"
-            >
-              <CreditCard className="w-4 h-4" /> Pay Application Fee (₹{feeAmount.toLocaleString('en-IN')}) <ArrowRight className="w-4 h-4" />
-            </Link>
-          ) : app && Number(app.job_posting?.application_fee_amount ?? 0) === 0 ? (
-            <Link
-              to="/candidate/interviews"
-              className="flex-1 flex items-center justify-center gap-2 py-3 bg-emerald-700 text-white font-bold rounded-xl hover:bg-emerald-800 transition-colors shadow-sm"
-            >
-              Select Interview Slot <ArrowRight className="w-4 h-4" />
-            </Link>
-          ) : (
-            <Link
-              to="/candidate/dashboard"
-              className="flex-1 flex items-center justify-center gap-2 py-3 bg-primary-900 text-white font-bold rounded-xl hover:bg-primary-800 transition-colors"
-            >
-              Go to Dashboard <ArrowRight className="w-4 h-4" />
-            </Link>
-          )}
-          <Link
-            to="/careers"
-            className="flex-1 flex items-center justify-center gap-2 py-3 border-2 border-primary-200 text-primary-700 font-semibold rounded-xl hover:bg-primary-50 transition-colors"
-          >
-            More Positions
-          </Link>
-        </div>
-      </motion.div>
+      </div>
     </div>
   );
 }

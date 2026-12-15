@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { motion } from 'framer-motion';
-import { X, CheckCircle, ShieldAlert, Loader2, Award, Clock } from 'lucide-react';
+import { X, CheckCircle, ShieldAlert, Loader2, Award } from 'lucide-react';
 import { recordFinalSelection } from '../../lib/api';
 
 interface FinalSelectionModalProps {
@@ -20,7 +20,7 @@ export default function FinalSelectionModal({
   onClose,
   onDecisionRecorded,
 }: FinalSelectionModalProps) {
-  const [decision, setDecision] = useState<'selected' | 'rejected' | 'on_hold'>('selected');
+  const [decision, setDecision] = useState<'selected' | 'rejected' | 'waitlisted' | 'on_hold'>('selected');
   const [remarks, setRemarks] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -31,7 +31,15 @@ export default function FinalSelectionModal({
     setError(null);
     setSaving(true);
     try {
-      const res = await recordFinalSelection(applicationId, decision, remarks);
+      // Send wait_list directly so it is independently persisted in rms_applications
+      const rpcDecision: 'selected' | 'rejected' | 'wait_list' | 'on_hold' =
+        decision === 'waitlisted' ? 'wait_list' : decision;
+      const effectiveRemarks =
+        decision === 'waitlisted'
+          ? (remarks ? `[Waitlisted] ${remarks}` : '[Waitlisted] Placed on official candidate waitlist.')
+          : remarks;
+
+      const res = await recordFinalSelection(applicationId, rpcDecision, effectiveRemarks);
       if (res.error) {
         setError(res.error);
         return;
@@ -80,11 +88,11 @@ export default function FinalSelectionModal({
             <label className="block text-xs font-bold text-primary-700 mb-1.5 uppercase tracking-wide">
               Selection Decision *
             </label>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               <button
                 type="button"
                 onClick={() => setDecision('selected')}
-                className={`py-2 px-3 rounded-xl text-xs font-bold border transition-all ${
+                className={`py-2 px-2.5 rounded-xl text-xs font-bold border transition-all text-center ${
                   decision === 'selected'
                     ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
                     : 'bg-white text-emerald-800 border-emerald-200 hover:bg-emerald-50'
@@ -94,25 +102,36 @@ export default function FinalSelectionModal({
               </button>
               <button
                 type="button"
+                onClick={() => setDecision('rejected')}
+                className={`py-2 px-2.5 rounded-xl text-xs font-bold border transition-all text-center ${
+                  decision === 'rejected'
+                    ? 'bg-red-600 text-white border-red-600 shadow-sm'
+                    : 'bg-white text-red-800 border-red-200 hover:bg-red-50'
+                }`}
+              >
+                Not Selected
+              </button>
+              <button
+                type="button"
+                onClick={() => setDecision('waitlisted')}
+                className={`py-2 px-2.5 rounded-xl text-xs font-bold border transition-all text-center ${
+                  decision === 'waitlisted'
+                    ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                    : 'bg-white text-blue-800 border-blue-200 hover:bg-blue-50'
+                }`}
+              >
+                Waitlisted
+              </button>
+              <button
+                type="button"
                 onClick={() => setDecision('on_hold')}
-                className={`py-2 px-3 rounded-xl text-xs font-bold border transition-all ${
+                className={`py-2 px-2.5 rounded-xl text-xs font-bold border transition-all text-center ${
                   decision === 'on_hold'
                     ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
                     : 'bg-white text-amber-800 border-amber-200 hover:bg-amber-50'
                 }`}
               >
                 On Hold
-              </button>
-              <button
-                type="button"
-                onClick={() => setDecision('rejected')}
-                className={`py-2 px-3 rounded-xl text-xs font-bold border transition-all ${
-                  decision === 'rejected'
-                    ? 'bg-red-600 text-white border-red-600 shadow-sm'
-                    : 'bg-white text-red-800 border-red-200 hover:bg-red-50'
-                }`}
-              >
-                Rejected
               </button>
             </div>
           </div>
