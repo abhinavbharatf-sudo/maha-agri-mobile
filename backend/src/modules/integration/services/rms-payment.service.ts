@@ -41,9 +41,12 @@ export interface RmsOrderRecord {
 
 @Injectable()
 export class RmsPaymentService {
+  private static readonly MAX_MEMORY_CACHE_ENTRIES = 5000;
+  private static readonly EDGE_DISPATCH_TIMEOUT_MS = 8000;
   private readonly logger = new Logger(RmsPaymentService.name);
   private readonly memoryOrders = new Map<string, RmsOrderRecord>();
   private readonly processedPaymentIds = new Set<string>();
+  private readonly inFlightSettlements = new Map<string, Promise<any>>();
   private fallbackCashfreeAdapter?: CashfreePaymentAdapter;
 
   constructor(
@@ -163,6 +166,7 @@ export class RmsPaymentService {
           action: 'dispatchEntityNotification',
           application_id: applicationId,
         }),
+        signal: AbortSignal.timeout(RmsPaymentService.EDGE_DISPATCH_TIMEOUT_MS),
       });
     } catch (err: any) {
       this.logger.warn(`Edge notification dispatch skipped/failed for ${applicationId}: ${err?.message || err}`);
@@ -356,7 +360,7 @@ export class RmsPaymentService {
       candidateName,
       createdAt: new Date().toISOString(),
     };
-    this.memoryOrders.set(order.orderId, orderRecord);
+    this.cacheOrderRecord(order.orderId, orderRecord);
 
     this.logger.log(`[RmsPaymentService] Order ${order.orderId} (${gateway.toUpperCase()}) created for ${applicationNumber} (${paymentType}) ₹${authoritativeFee}`);
 
@@ -977,6 +981,26 @@ export class RmsPaymentService {
     };
   }
 
+  private cacheOrderRecord(orderId: string, record: RmsOrderRecord): void {
+    if (!this.memoryOrders.has(orderId) && this.memoryOrders.size >= RmsPaymentService.MAX_MEMORY_CACHE_ENTRIES) {
+      const oldestKey = this.memoryOrders.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.memoryOrders.delete(oldestKey);
+      }
+    }
+    this.memoryOrders.set(orderId, record);
+  }
+
+  private markPaymentProcessed(paymentId: string): void {
+    if (!this.processedPaymentIds.has(paymentId) && this.processedPaymentIds.size >= RmsPaymentService.MAX_MEMORY_CACHE_ENTRIES) {
+      const oldestId = this.processedPaymentIds.values().next().value;
+      if (oldestId !== undefined) {
+        this.processedPaymentIds.delete(oldestId);
+      }
+    }
+    this.processedPaymentIds.add(paymentId);
+  }
+
   /**
    * Internal authoritative settlement transition with persistent idempotency and atomic TX.
    */
@@ -999,6 +1023,29 @@ export class RmsPaymentService {
       };
     }
 
+    const existingFlight = this.inFlightSettlements.get(params.paymentId);
+    if (existingFlight) {
+      return existingFlight;
+    }
+
+    const settlementPromise = this.executeSettlePaymentSuccess(params, gatewayLabel).finally(() => {
+      this.inFlightSettlements.delete(params.paymentId);
+    });
+    this.inFlightSettlements.set(params.paymentId, settlementPromise);
+    return settlementPromise;
+  }
+
+  private async executeSettlePaymentSuccess(
+    params: {
+      applicationId: string;
+      orderId: string;
+      paymentId: string;
+      source: 'DIRECT_VERIFY' | 'WEBHOOK';
+      paymentType: RmsPaymentType;
+      gateway?: RmsGatewayName;
+    },
+    gatewayLabel: string,
+  ) {
     const prisma = this.requireDatabase();
 
     try {
@@ -1013,7 +1060,7 @@ export class RmsPaymentService {
       );
 
       if (existingTxn && existingTxn.length > 0 && existingTxn[0].status === 'success') {
-        this.processedPaymentIds.add(params.paymentId);
+        this.markPaymentProcessed(params.paymentId);
         return {
           success: true,
           message: 'Payment already processed and settled in database (persistent idempotent)',
@@ -1088,7 +1135,7 @@ export class RmsPaymentService {
       throw new ServiceUnavailableException('Payment settlement failed: database transaction error');
     }
 
-    this.processedPaymentIds.add(params.paymentId);
+    this.markPaymentProcessed(params.paymentId);
     if (memoryOrder) {
       memoryOrder.status = 'success';
     }
@@ -1219,5 +1266,6 @@ export class RmsPaymentService {
   resetTestingStore() {
     this.memoryOrders.clear();
     this.processedPaymentIds.clear();
+    this.inFlightSettlements.clear();
   }
 }

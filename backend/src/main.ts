@@ -27,7 +27,9 @@ async function bootstrap() {
   );
 
   const port = process.env.PORT || 4000;
-  await app.listen(port);
+  const server = await app.listen(port);
+  server.keepAliveTimeout = 65000;
+  server.headersTimeout = 66000;
   console.log(`MAHA-AGRI NestJS Enterprise Engine running on port ${port}`);
 }
 

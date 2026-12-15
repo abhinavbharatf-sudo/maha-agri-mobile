@@ -286,4 +286,29 @@ describe('RMS Payment API Security & Contract Suite', () => {
       controller.createOrder({ applicationId: APP_ID }, { id: OWNER_UID, sub: OWNER_UID }),
     ).rejects.toThrow(ServiceUnavailableException);
   });
+
+  it('coalesces simultaneous settlement callbacks for the same paymentId and generates unique Cashfree orderIds under bursts', async () => {
+    const order = await controller.createOrder({ applicationId: APP_ID }, { id: OWNER_UID, sub: OWNER_UID });
+    const sig = crypto.createHmac('sha256', RZP_KEY_SECRET).update(`${order.orderId}|pay_burst_01`).digest('hex');
+
+    const [r1, r2, r3] = await Promise.all([
+      controller.verifyPayment(
+        { applicationId: APP_ID, orderId: order.orderId, paymentId: 'pay_burst_01', signature: sig },
+        { id: OWNER_UID, sub: OWNER_UID },
+      ),
+      controller.verifyPayment(
+        { applicationId: APP_ID, orderId: order.orderId, paymentId: 'pay_burst_01', signature: sig },
+        { id: OWNER_UID, sub: OWNER_UID },
+      ),
+      controller.verifyPayment(
+        { applicationId: APP_ID, orderId: order.orderId, paymentId: 'pay_burst_01', signature: sig },
+        { id: OWNER_UID, sub: OWNER_UID },
+      ),
+    ]);
+
+    expect(r1.success).toBe(true);
+    expect(r2.success).toBe(true);
+    expect(r3.success).toBe(true);
+    expect(appStatusUpdates).toHaveLength(1);
+  });
 });

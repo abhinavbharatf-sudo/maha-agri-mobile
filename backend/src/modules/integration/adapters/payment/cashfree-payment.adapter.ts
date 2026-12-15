@@ -22,6 +22,7 @@ export class CashfreePaymentAdapter implements IPaymentProviderAdapter {
 
   // Authoritative fixed EDP training fee mandate: ₹2,068 INR
   public static readonly FIXED_EDP_FEE_INR = 2068;
+  private static readonly HTTP_TIMEOUT_MS = 15000;
 
   private get isProduction(): boolean {
     const env = (process.env.CASHFREE_ENVIRONMENT || 'SANDBOX').toUpperCase();
@@ -90,7 +91,8 @@ export class CashfreePaymentAdapter implements IPaymentProviderAdapter {
 
     // Cashfree order_id max length 45 chars, alphanumeric with underscore and hyphen
     const sanitizedReceipt = (params.receipt || 'EDP').replace(/[^a-zA-Z0-9_-]/g, '').slice(-20);
-    const orderId = `CF_${sanitizedReceipt}_${Date.now()}`.slice(0, 45);
+    const uniqueSuffix = crypto.randomBytes(2).toString('hex');
+    const orderId = `CF_${sanitizedReceipt}_${Date.now()}_${uniqueSuffix}`.slice(0, 45);
 
     // Sanitize customer details
     const rawPhone = (params.customerDetails?.customerPhone || '').replace(/[^0-9]/g, '');
@@ -145,6 +147,7 @@ export class CashfreePaymentAdapter implements IPaymentProviderAdapter {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(CashfreePaymentAdapter.HTTP_TIMEOUT_MS),
       });
     } catch (networkErr: any) {
       this.logger.error(`[${this.providerName}] Network failure contacting Cashfree endpoint: ${networkErr.message}`);
@@ -258,6 +261,7 @@ export class CashfreePaymentAdapter implements IPaymentProviderAdapter {
             'x-api-version': this.apiVersion,
             'Accept': 'application/json',
           },
+          signal: AbortSignal.timeout(CashfreePaymentAdapter.HTTP_TIMEOUT_MS),
         });
 
         if (!orderStatusRes.ok) {
@@ -327,6 +331,7 @@ export class CashfreePaymentAdapter implements IPaymentProviderAdapter {
           'x-api-version': this.apiVersion,
           'Accept': 'application/json',
         },
+        signal: AbortSignal.timeout(CashfreePaymentAdapter.HTTP_TIMEOUT_MS),
       });
 
       if (!response.ok) {
@@ -363,6 +368,7 @@ export class CashfreePaymentAdapter implements IPaymentProviderAdapter {
           'x-api-version': this.apiVersion,
           'Accept': 'application/json',
         },
+        signal: AbortSignal.timeout(CashfreePaymentAdapter.HTTP_TIMEOUT_MS),
       });
       if (!orderRes.ok) return null;
       const orderData = await orderRes.json();
