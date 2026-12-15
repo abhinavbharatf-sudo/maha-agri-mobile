@@ -5,7 +5,7 @@ import { CreditCard, CheckCircle2, AlertCircle, Clock, IndianRupee, Loader2, Shi
 import { useCandidateAuth } from '../lib/CandidateAuthContext';
 import { getMyApplications, getMyPayments, getMyAllAppointmentLetters, getCandidatePaymentAuthHeaders } from '../lib/api';
 import { buildCashfreeReturnUrl, clearCashfreeReturnQueryParams, executeRmsOrderCheckout, extractCashfreeReturnParams, verifyRmsPaymentOrder } from '../lib/cashfreeCheckout';
-import { isInterviewBookingUnlockedForApplication } from '../lib/recruitmentLifecycle';
+import { filterVisibleCandidatePayments, isInterviewBookingUnlockedForApplication } from '../lib/recruitmentLifecycle';
 import type { RmsPayment, RmsPaymentReceipt, RmsApplicationWithDetails, RmsAppointmentLetter } from '../lib/types';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:4000';
@@ -223,7 +223,8 @@ export default function CandidatePayments() {
     );
   }
 
-  const hasAnyRecords = payments.length > 0 || pendingApps.length > 0;
+  const visiblePayments = filterVisibleCandidatePayments(payments);
+  const hasAnyRecords = visiblePayments.length > 0 || pendingApps.length > 0;
   const exemptApps = applications.filter(a => Number(a.job_posting?.application_fee_amount ?? 0) === 0);
 
   if (!hasAnyRecords) {
@@ -255,8 +256,10 @@ export default function CandidatePayments() {
     );
   }
 
-  const total = payments.filter(p => p.status === 'success').reduce((s, p) => s + Number(p.amount), 0);
-  const totalPending = payments.filter(p => p.status === 'pending').length + pendingApps.length;
+  const total = visiblePayments
+    .filter(p => p.status === 'success' || (p as any).payment_status === 'completed')
+    .reduce((s, p) => s + Number(p.amount), 0);
+  const totalPending = pendingApps.length;
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto font-sans text-slate-900 pb-12">
@@ -296,7 +299,7 @@ export default function CandidatePayments() {
         {[
           { label: 'Total Paid', value: `₹${total.toLocaleString('en-IN')}`, color: 'text-emerald-700' },
           { label: 'Pending Items', value: totalPending.toString(), color: 'text-amber-700' },
-          { label: 'Total Records', value: (payments.length + pendingApps.length).toString(), color: 'text-primary-700' },
+          { label: 'Total Records', value: (visiblePayments.length + pendingApps.length).toString(), color: 'text-primary-700' },
         ].map(item => (
           <div key={item.label} className="bg-white border border-primary-100 rounded-xl p-4 text-center">
             <div className={`text-xl font-black mb-0.5 ${item.color}`}>{item.value}</div>
@@ -437,7 +440,7 @@ export default function CandidatePayments() {
       )}
 
       {/* Recorded Payment Transactions */}
-      {payments.length > 0 && (
+      {visiblePayments.length > 0 && (
         <div className="space-y-3">
           <div className="flex items-center gap-2">
             <CreditCard className="w-4 h-4 text-primary-600" />
@@ -445,7 +448,7 @@ export default function CandidatePayments() {
               Payment Transaction History
             </h3>
           </div>
-          {payments.map((p, idx) => {
+          {visiblePayments.map((p, idx) => {
             const cfg = STATUS_CONFIG[p.status] ?? STATUS_CONFIG.pending;
             const Icon = cfg.icon;
             return (

@@ -136,6 +136,7 @@ describe('RMS Payment API Security & Contract Suite', () => {
           appStatusUpdates.push({ id: args[0], status: 'payment_successful' });
           appRow.status = 'payment_successful';
         } else if (sql.includes('UPDATE public.rms_appointment_letters')) {
+          expect(sql).not.toContain('updated_at');
           letterUpdates.push({ applicationId: args[0], onboarding_payment_status: 'completed' });
         }
         return 1;

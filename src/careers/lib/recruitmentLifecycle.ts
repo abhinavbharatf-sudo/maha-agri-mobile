@@ -1230,3 +1230,18 @@ export function validateCandidateStageAccess(
     eligibleApplicationId: eligibleJourney.applicationId,
   };
 }
+
+/**
+ * Excludes uncharged checkout order-creation attempts ('initiated' / 'pending')
+ * from candidate Payment Transaction History & Total Records counts so retries
+ * or closed checkouts do not leave duplicate 'Initiated' rows next to 'Paid'.
+ */
+export function filterVisibleCandidatePayments<
+  T extends { status?: string | null; payment_status?: string | null },
+>(payments: T[]): T[] {
+  if (!Array.isArray(payments)) return [];
+  return payments.filter(p => {
+    const rawStatus = String(p?.status || p?.payment_status || '').toLowerCase();
+    return rawStatus !== 'initiated' && rawStatus !== 'pending';
+  });
+}

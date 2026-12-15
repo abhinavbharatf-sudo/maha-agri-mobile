@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { filterVisibleCandidatePayments } from '../../lib/recruitmentLifecycle.ts';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 
@@ -110,5 +111,48 @@ test('Offline/manual reference payment creation is completely removed from front
   assert.ok(
     myAppsSrc.indexOf("primaryPayment?.status === 'success'") < myAppsSrc.indexOf("app.application_type_snapshot === 'free'"),
     'MyApplications must render settled Payment Successful chip before No Application Fee fallback',
+  );
+});
+
+test('TC-08 onboarding_fee settlement SQL does not reference non-existent updated_at on rms_appointment_letters', () => {
+  const onboardingIdx = serviceSrc.indexOf("if (paymentType === 'onboarding_fee')");
+  assert.ok(onboardingIdx !== -1, 'Expected onboarding_fee branch in RmsPaymentService');
+  const onboardingSlice = serviceSrc.slice(onboardingIdx, onboardingIdx + 320);
+  assert.ok(onboardingSlice.includes('UPDATE public.rms_appointment_letters'));
+  assert.ok(onboardingSlice.includes("SET onboarding_payment_status = 'completed'"));
+  assert.ok(!onboardingSlice.includes('updated_at'), 'rms_appointment_letters has no updated_at column');
+});
+
+test('Candidate Payments filters uncharged initiated/pending order attempts from Payment Transaction History', () => {
+  assert.ok(
+    paymentsSrc.includes('filterVisibleCandidatePayments(payments)'),
+    'Payments.tsx must filter payments via filterVisibleCandidatePayments',
+  );
+  assert.ok(
+    paymentsSrc.includes('visiblePayments.length + pendingApps.length'),
+    'Payments.tsx Total Records must count visiblePayments + pendingApps',
+  );
+
+  const afterRetrySuccess = filterVisibleCandidatePayments([
+    { id: 'pay-2', application_id: 'app-1', payment_type: 'application_fee', status: 'success', amount: 350 },
+    { id: 'pay-1', application_id: 'app-1', payment_type: 'application_fee', status: 'initiated', amount: 350 },
+  ]);
+  assert.equal(afterRetrySuccess.length, 1);
+  assert.equal(afterRetrySuccess[0].id, 'pay-2');
+
+  const abandonedOnly = filterVisibleCandidatePayments([
+    { id: 'pay-1', application_id: 'app-1', payment_type: 'application_fee', status: 'initiated', amount: 350 },
+    { id: 'pay-0', application_id: 'app-1', payment_type: 'application_fee', status: 'pending', amount: 350 },
+  ]);
+  assert.equal(abandonedOnly.length, 0);
+
+  const withRealFailureAndSuccess = filterVisibleCandidatePayments([
+    { id: 'pay-3', application_id: 'app-1', payment_type: 'application_fee', status: 'success', amount: 350 },
+    { id: 'pay-2', application_id: 'app-1', payment_type: 'application_fee', status: 'failed', amount: 350 },
+    { id: 'pay-1', application_id: 'app-1', payment_type: 'application_fee', status: 'initiated', amount: 350 },
+  ]);
+  assert.deepEqual(
+    withRealFailureAndSuccess.map(p => p.id),
+    ['pay-3', 'pay-2'],
   );
 });

@@ -1051,7 +1051,7 @@ export class RmsPaymentService {
           await tx.$executeRawUnsafe(
             `
               UPDATE public.rms_appointment_letters
-              SET onboarding_payment_status = 'completed', updated_at = now()
+              SET onboarding_payment_status = 'completed'
               WHERE application_id = $1::uuid AND letter_type = 'provisional'
             `,
             params.applicationId,
