@@ -3,7 +3,8 @@
 // Integration 4: Local Storage Provider Adapter Implementation
 // ============================================================================
 
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { IStorageProvider, StorageUploadParams, StorageUploadResult } from './storage.adapter.interface';
@@ -12,7 +13,30 @@ import { IStorageProvider, StorageUploadParams, StorageUploadResult } from './st
 export class LocalStorageProvider implements IStorageProvider {
   readonly providerName = 'LOCAL_STORAGE';
   private readonly logger = new Logger(LocalStorageProvider.name);
-  private readonly uploadDir = path.join(process.cwd(), 'vault_storage');
+  private readonly uploadDir = path.resolve(process.cwd(), 'vault_storage');
+  private readonly urlSigningKey = process.env.VAULT_SIGNING_SECRET || crypto.randomBytes(32).toString('hex');
+
+  private resolveSafeVaultPath(...segments: string[]): { fullPath: string; relativePath: string } {
+    const cleanedSegments = segments
+      .join('/')
+      .replace(/\\/g, '/')
+      .split('/')
+      .filter((seg) => seg.length > 0 && seg !== '.');
+
+    if (cleanedSegments.length === 0 || cleanedSegments.some((seg) => seg === '..')) {
+      throw new BadRequestException('Invalid storage path');
+    }
+
+    const fullPath = path.resolve(this.uploadDir, ...cleanedSegments);
+    if (fullPath !== this.uploadDir && !fullPath.startsWith(this.uploadDir + path.sep)) {
+      throw new BadRequestException('Storage path escapes vault root');
+    }
+
+    return {
+      fullPath,
+      relativePath: path.relative(this.uploadDir, fullPath).replace(/\\/g, '/'),
+    };
+  }
 
   constructor() {
     if (!fs.existsSync(this.uploadDir)) {
@@ -21,18 +45,18 @@ export class LocalStorageProvider implements IStorageProvider {
   }
 
   async uploadFile(params: StorageUploadParams): Promise<StorageUploadResult> {
-    const targetFolder = path.join(this.uploadDir, params.folder);
+    const safeFilename = path.basename(params.filename).replace(/[^a-zA-Z0-9._-]/g, '_');
+    const { fullPath: targetFolder } = this.resolveSafeVaultPath(params.folder);
     if (!fs.existsSync(targetFolder)) {
       fs.mkdirSync(targetFolder, { recursive: true });
     }
 
-    const filePath = path.join(targetFolder, params.filename);
+    const { fullPath: filePath, relativePath } = this.resolveSafeVaultPath(params.folder, safeFilename);
     fs.writeFileSync(filePath, params.buffer);
 
-    const relativePath = path.join(params.folder, params.filename).replace(/\\/g, '/');
     const publicUrl = `http://localhost:4000/vault/${relativePath}`;
 
-    this.logger.log(`[${this.providerName}] File stored at ${filePath} (${params.buffer.length} bytes)`);
+    this.logger.log(`[${this.providerName}] File stored safely (${relativePath}, ${params.buffer.length} bytes)`);
 
     return {
       success: true,
@@ -44,12 +68,17 @@ export class LocalStorageProvider implements IStorageProvider {
   }
 
   async generateExpiringUrl(storagePath: string, expirySeconds: number): Promise<string> {
-    const token = `signed_token_${Date.now()}_expires_${Date.now() + expirySeconds * 1000}`;
-    return `http://localhost:4000/vault/${storagePath}?token=${token}`;
+    const { relativePath } = this.resolveSafeVaultPath(storagePath);
+    const expiresAt = Date.now() + expirySeconds * 1000;
+    const signature = crypto
+      .createHmac('sha256', this.urlSigningKey)
+      .update(`${relativePath}:${expiresAt}`)
+      .digest('hex');
+    return `http://localhost:4000/vault/${relativePath}?expires=${expiresAt}&sig=${signature}`;
   }
 
   async deleteFile(storagePath: string): Promise<boolean> {
-    const fullPath = path.join(this.uploadDir, storagePath);
+    const { fullPath } = this.resolveSafeVaultPath(storagePath);
     if (fs.existsSync(fullPath)) {
       fs.unlinkSync(fullPath);
       return true;

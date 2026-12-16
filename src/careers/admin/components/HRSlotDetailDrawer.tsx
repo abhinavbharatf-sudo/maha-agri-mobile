@@ -8,6 +8,7 @@ import {
   Copy, Check
 } from 'lucide-react';
 import type { RmsInterviewSlot, RmsJobPosting } from '../../lib/types';
+import { safeExternalHttpUrl } from '../../../lib/utils/security';
 
 export type SlotWithBookings = RmsInterviewSlot & {
   job_posting?: Pick<RmsJobPosting, 'id' | 'title'>;
@@ -198,22 +199,33 @@ export default function HRSlotDetailDrawer({
                 ) : (
                   <Video className="w-4 h-4 text-blue-600 shrink-0" />
                 )}
-                <a
-                  href={slot.location_or_link}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-blue-700 hover:underline truncate flex-1 font-medium"
-                >
-                  {slot.location_or_link}
-                </a>
-                <a
-                  href={slot.location_or_link}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="px-2 py-1 bg-primary-900 hover:bg-primary-800 text-white rounded text-[11px] font-semibold flex items-center gap-1 shrink-0"
-                >
-                  Join <ExternalLink className="w-3 h-3" />
-                </a>
+                {(() => {
+                  const safeLocationUrl = safeExternalHttpUrl(slot.location_or_link);
+                  return safeLocationUrl ? (
+                    <>
+                      <a
+                        href={safeLocationUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-blue-700 hover:underline truncate flex-1 font-medium"
+                      >
+                        {slot.location_or_link}
+                      </a>
+                      <a
+                        href={safeLocationUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2 py-1 bg-primary-900 hover:bg-primary-800 text-white rounded text-[11px] font-semibold flex items-center gap-1 shrink-0"
+                      >
+                        Join <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </>
+                  ) : (
+                    <span className="text-primary-800 truncate flex-1 font-medium">
+                      {slot.location_or_link}
+                    </span>
+                  );
+                })()}
               </div>
             ) : (
               <p className="text-xs text-primary-400 italic">No master link or venue specified for this slot.</p>

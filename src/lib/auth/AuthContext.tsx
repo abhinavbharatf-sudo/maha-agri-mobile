@@ -90,18 +90,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       const isLiveSupabaseEnv = Boolean(import.meta.env.VITE_SUPABASE_URL);
 
-      // Clean up legacy mock sessions in live Supabase environment
-      if (stored && isLiveSupabaseEnv) {
-        try {
-          const parsed = JSON.parse(stored);
-          if (parsed?.token && (parsed.token === 'demo-token' || parsed.token === 'demo-jwt-access-token')) {
+      // In live Supabase environments, never honor localStorage mock/fallback auth sessions
+      if (isLiveSupabaseEnv) {
+        if (stored) {
+          try {
             localStorage.removeItem('maha_agri_auth_session');
-            stored = null;
-          }
-        } catch {
-          localStorage.removeItem('maha_agri_auth_session');
-          stored = null;
+          } catch {}
         }
+        return false;
       }
 
       // Auto-initialize demo session ONLY in offline development when no Supabase URL is set

@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase/client';
 import { getCandidateDocumentSignedUrl } from '../lib/api';
+import { safeExternalHttpUrl } from '../../lib/utils/security';
 import {
   startInterviewSession,
   endInterviewSession,
@@ -536,18 +537,21 @@ export default function HRInterviewWorkspace() {
         </button>
 
         <div className="flex items-center gap-2">
-          {meetLink && (
-            <a
-              href={meetLink}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-all shadow-sm"
-            >
-              <Video className="w-4 h-4" />
-              <span>Join Google Meet Room</span>
-              <ExternalLink className="w-3 h-3 ml-0.5 opacity-80" />
-            </a>
-          )}
+          {(() => {
+            const safeMeetLink = safeExternalHttpUrl(meetLink);
+            return safeMeetLink ? (
+              <a
+                href={safeMeetLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-all shadow-sm"
+              >
+                <Video className="w-4 h-4" />
+                <span>Join Google Meet Room</span>
+                <ExternalLink className="w-3 h-3 ml-0.5 opacity-80" />
+              </a>
+            ) : null;
+          })()}
         </div>
       </div>
 

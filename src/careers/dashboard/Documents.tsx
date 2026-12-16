@@ -6,6 +6,7 @@ import {
   Loader2, Lock, ShieldAlert, ArrowRight
 } from 'lucide-react';
 import { useCandidateAuth } from '../lib/CandidateAuthContext';
+import { validateDocumentUpload } from '../../lib/utils/security';
 import {
   getMyApplications,
   getMyDocuments,
@@ -163,8 +164,19 @@ export default function CandidateDocuments() {
 
   const handleUpload = async (docType: string, docLabel: string, file: File) => {
     if (!user || !profile || !selectedApp || isDocStageLocked) return;
+    setDocViewError(null);
+    const check = validateDocumentUpload(file);
+    if (!check.valid) {
+      setDocViewError(check.error || 'Invalid document file.');
+      return;
+    }
     setUploading(docType);
-    await uploadCandidateDocument(user.id, profile.id, selectedApp, file, docType, docLabel);
+    const { error } = await uploadCandidateDocument(user.id, profile.id, selectedApp, file, docType, docLabel);
+    if (error) {
+      setDocViewError(error.message || 'Document upload failed. Please try again.');
+      setUploading(null);
+      return;
+    }
     const { data } = await getMyDocuments(profile.id);
     setDocuments(data ?? []);
     setUploading(null);

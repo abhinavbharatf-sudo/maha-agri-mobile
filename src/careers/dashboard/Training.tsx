@@ -5,6 +5,7 @@ import {
   Lock, ShieldAlert, ArrowRight, AlertTriangle, RefreshCw, FileText
 } from 'lucide-react';
 import { useCandidateAuth } from '../lib/CandidateAuthContext';
+import { safeExternalHttpUrl } from '../../lib/utils/security';
 import {
   getMyApplications,
   getMyPayments,
@@ -274,17 +275,20 @@ export default function CandidateTraining() {
                 </p>
               </div>
 
-              {currentAllocation.completion_status === 'completed' && currentAllocation.certificate_url && (
-                <a
-                  href={currentAllocation.certificate_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center space-x-1.5 bg-emerald-700 text-white font-bold text-xs px-4 py-2 rounded-xl hover:bg-emerald-800 transition-colors shadow-xs"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Download Verified Certificate</span>
-                </a>
-              )}
+              {(() => {
+                const safeCertificateUrl = safeExternalHttpUrl(currentAllocation.certificate_url);
+                return currentAllocation.completion_status === 'completed' && safeCertificateUrl ? (
+                  <a
+                    href={safeCertificateUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center space-x-1.5 bg-emerald-700 text-white font-bold text-xs px-4 py-2 rounded-xl hover:bg-emerald-800 transition-colors shadow-xs"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download Verified Certificate</span>
+                  </a>
+                ) : null;
+              })()}
             </div>
 
             {/* Attendance Progress Bar */}

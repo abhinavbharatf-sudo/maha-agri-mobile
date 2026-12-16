@@ -18,6 +18,7 @@ import {
   slugifySlugSegment,
 } from './jobSlug';
 import { isInterviewBookingUnlockedForApplication } from './recruitmentLifecycle';
+import { validateDocumentUpload } from '../../lib/utils/security';
 
 async function getPreferredCandidateClient() {
   const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
@@ -3024,14 +3025,19 @@ export async function uploadCandidateDocument(
   documentType: string,
   documentLabel: string
 ) {
-  const ext = file.name.split('.').pop() ?? 'bin';
-  const path = `${userId}/${applicationId}/${documentType}-${Date.now()}.${ext}`;
+  const validation = validateDocumentUpload(file);
+  if (!validation.valid) {
+    return { data: null, error: { message: validation.error || 'Invalid document upload.' } };
+  }
+
+  const safeDocType = documentType.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const path = `${userId}/${applicationId}/${safeDocType}-${Date.now()}.${validation.safeExtension}`;
   const candidateSession = (await candidateSupabase.auth.getSession()).data.session;
   const client = candidateSession ? candidateSupabase : supabase;
 
   const { error: uploadErr } = await client.storage
     .from('candidate-docs')
-    .upload(path, file, { upsert: true });
+    .upload(path, file, { upsert: true, contentType: file.type });
 
   if (uploadErr) return { data: null, error: uploadErr };
 
@@ -3042,7 +3048,7 @@ export async function uploadCandidateDocument(
       application_id: applicationId,
       document_type: documentType,
       document_label: documentLabel,
-      file_name: file.name,
+      file_name: validation.sanitizedName,
       storage_path: path,
       status: 'uploaded',
     }], { onConflict: 'candidate_id,application_id,document_type' })

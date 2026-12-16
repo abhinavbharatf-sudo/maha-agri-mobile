@@ -12,6 +12,7 @@ import {
   Video,
 } from 'lucide-react';
 import type { RmsInterviewBooking, RmsInterviewSlot } from '../lib/types';
+import { safeExternalHttpUrl } from '../../lib/utils/security';
 
 function formatSlotTime12h(timeStr: string): string {
   if (!timeStr) return '';
@@ -139,23 +140,26 @@ export default function ConfirmedInterviewCard({
             </span>
           </div>
 
-          {meetingLink ? (
-            <a
-              href={meetingLink}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer"
-            >
-              <Video className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Join Video Interview</span>
-              <ExternalLink className="w-3 h-3" aria-hidden="true" />
-            </a>
-          ) : (
-            <span className="text-[11px] text-slate-500 italic flex items-center gap-1">
-              <Info className="w-3.5 h-3.5 text-blue-500" aria-hidden="true" />
-              Link will be active 15 mins before interview
-            </span>
-          )}
+          {(() => {
+            const safeMeetingLink = safeExternalHttpUrl(meetingLink);
+            return safeMeetingLink ? (
+              <a
+                href={safeMeetingLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer"
+              >
+                <Video className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Join Video Interview</span>
+                <ExternalLink className="w-3 h-3" aria-hidden="true" />
+              </a>
+            ) : (
+              <span className="text-[11px] text-slate-500 italic flex items-center gap-1">
+                <Info className="w-3.5 h-3.5 text-blue-500" aria-hidden="true" />
+                Link will be active 15 mins before interview
+              </span>
+            );
+          })()}
         </div>
       </div>
 

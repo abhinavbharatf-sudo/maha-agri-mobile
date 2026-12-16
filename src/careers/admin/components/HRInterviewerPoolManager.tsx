@@ -5,6 +5,7 @@ import {
   AlertTriangle, Briefcase, CalendarCheck, CheckCircle2
 } from 'lucide-react';
 import type { RmsInterviewer, RmsJobPosting } from '../../../lib/types';
+import { safeExternalHttpUrl } from '../../../lib/utils/security';
 
 function Label({ children }: { children: React.ReactNode }) {
   return <label className="block text-xs font-bold text-primary-500 uppercase tracking-wider mb-1.5">{children}</label>;
@@ -466,21 +467,24 @@ export default function HRInterviewerPoolManager({
 
                       {/* Meet Link */}
                       <td className="py-3.5 px-3">
-                        {intv.default_meet_link ? (
-                          <a
-                            href={intv.default_meet_link}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="text-blue-600 hover:text-blue-800 flex items-center gap-1 text-[11px] font-mono hover:underline"
-                            title={intv.default_meet_link}
-                          >
-                            <Video className="w-3 h-3 shrink-0" />
-                            <span className="truncate max-w-[120px]">{intv.default_meet_link.replace('https://', '')}</span>
-                            <ExternalLink className="w-2.5 h-2.5 shrink-0" />
-                          </a>
-                        ) : (
-                          <span className="text-primary-400 text-[11px] italic">Not set</span>
-                        )}
+                        {(() => {
+                          const safeMeetLink = safeExternalHttpUrl(intv.default_meet_link);
+                          return safeMeetLink ? (
+                            <a
+                              href={safeMeetLink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-blue-600 hover:text-blue-800 flex items-center gap-1 text-[11px] font-mono hover:underline"
+                              title={safeMeetLink}
+                            >
+                              <Video className="w-3 h-3 shrink-0" />
+                              <span className="truncate max-w-[120px]">{safeMeetLink.replace(/^https?:\/\//i, '')}</span>
+                              <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                            </a>
+                          ) : (
+                            <span className="text-primary-400 text-[11px] italic">Not set</span>
+                          );
+                        })()}
                       </td>
 
                       {/* Action Buttons */}

@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Phone, ArrowRight, RefreshCw, X, CheckCircle, Shield } from 'lucide-react';
 import { useCandidateAuth } from '../lib/CandidateAuthContext';
 import { normalizeMobileNumber } from '../../lib/utils';
+import { maskPhoneForLog } from '../../lib/utils/security';
 import { isDummyOtpMode, verifyDummyOtp, DUMMY_OTP_CODE } from '../lib/dummyOtp';
 
 interface OTPLoginModalProps {
@@ -54,7 +55,7 @@ export default function OTPLoginModal({ isOpen, onClose, onSuccess, title, subti
     setLoading(true);
 
     if (dummyActive) {
-      console.log(`[LOCAL TEST MODE] Simulated OTP dispatch for +91${mobile}. Test OTP is ${DUMMY_OTP_CODE}. WhatsApp API bypassed.`);
+      console.log(`[LOCAL TEST MODE] Simulated OTP dispatch for ${maskPhoneForLog(mobile)}. WhatsApp API bypassed.`);
       setLoading(false);
       setSentSuccess(true);
       setResendTimer(30);
@@ -66,7 +67,7 @@ export default function OTPLoginModal({ isOpen, onClose, onSuccess, title, subti
       return;
     }
     
-    console.log(`[DEBUG] 2. Calling requestOtp() for mobile: ${mobile}`);
+    console.log(`[DEBUG] 2. Calling requestOtp() for mobile: ${maskPhoneForLog(mobile)}`);
     const { error: sendErr } = await requestOtp(mobile);
     console.log(`[DEBUG] 6. requestOtp() returned. Error:`, sendErr);
     
@@ -137,7 +138,7 @@ export default function OTPLoginModal({ isOpen, onClose, onSuccess, title, subti
 
       setVerifiedMobile(cleanMobile);
 
-      console.log(`[LOCAL TEST MODE] Test OTP ${DUMMY_OTP_CODE} successfully verified for +91${cleanMobile}. Simulating WELCOME RECRUITMENT PORTAL flow.`);
+      console.log(`[LOCAL TEST MODE] Test OTP verified for ${maskPhoneForLog(cleanMobile)}. Simulating WELCOME RECRUITMENT PORTAL flow.`);
       setLoading(false);
       setStep('success');
       setTimeout(() => onSuccess(false, cleanMobile), 800);
@@ -162,7 +163,7 @@ export default function OTPLoginModal({ isOpen, onClose, onSuccess, title, subti
     setLoading(true);
 
     if (dummyActive) {
-      console.log(`[LOCAL TEST MODE] Resend simulated for +91${mobile}. Test OTP remains ${DUMMY_OTP_CODE}. WhatsApp API bypassed.`);
+      console.log(`[LOCAL TEST MODE] Resend simulated for ${maskPhoneForLog(mobile)}. WhatsApp API bypassed.`);
       setLoading(false);
       setResendTimer(30);
       otpRefs.current[0]?.focus();

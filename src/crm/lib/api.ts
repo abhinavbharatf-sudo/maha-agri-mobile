@@ -232,23 +232,14 @@ export interface CRMFollowUpReminder {
 // ------------------------------------------------------------------
 
 export async function fetchLeads(): Promise<CRMLead[]> {
-  // Ensure authenticated Supabase session if logged in with staff fallback
+  // Check authenticated Supabase session without hardcoded credential fallback
   try {
     const { data: sessionData } = await supabase.auth.getSession();
     if (!sessionData?.session) {
-      const stored = localStorage.getItem('maha_agri_auth_session');
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (parsed?.user?.email === 'admin@abhinavbharat.org') {
-          await supabase.auth.signInWithPassword({
-            email: 'admin@abhinavbharat.org',
-            password: 'Admin@123'
-          });
-        }
-      }
+      console.warn('[fetchLeads] No active Supabase session; relying on authorized session context.');
     }
   } catch (authErr) {
-    console.warn('[fetchLeads] Supabase session sync warning:', authErr);
+    console.warn('[fetchLeads] Supabase session check warning:', authErr);
   }
 
   // Query crm_leads with verified database relationships (interested_jobs, followups, calls)
@@ -467,23 +458,14 @@ export async function fetchLeads(): Promise<CRMLead[]> {
 }
 
 export async function fetchLeadDetails(leadId: string) {
-  // Ensure authenticated Supabase session if logged in with staff fallback
+  // Check authenticated Supabase session without hardcoded credential fallback
   try {
     const { data: sessionData } = await supabase.auth.getSession();
     if (!sessionData?.session) {
-      const stored = localStorage.getItem('maha_agri_auth_session');
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (parsed?.user?.email === 'admin@abhinavbharat.org') {
-          await supabase.auth.signInWithPassword({
-            email: 'admin@abhinavbharat.org',
-            password: 'Admin@123'
-          });
-        }
-      }
+      console.warn('[fetchLeadDetails] No active Supabase session; relying on authorized session context.');
     }
   } catch (authErr) {
-    console.warn('[fetchLeadDetails] Supabase session sync warning:', authErr);
+    console.warn('[fetchLeadDetails] Supabase session check warning:', authErr);
   }
 
   // Query crm_leads with verified relations only (rms_job_postings, activity_logs, calls, comments, followups)

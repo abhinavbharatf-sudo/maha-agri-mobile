@@ -5,6 +5,7 @@
 // ============================================================================
 
 import { getCandidatePaymentAuthHeaders } from './api';
+import { safeExternalHttpUrl } from '../../lib/utils/security';
 
 export type RmsFeeType = 'application_fee' | 'onboarding_fee';
 
@@ -189,9 +190,10 @@ export async function executeRmsOrderCheckout(params: {
   }
 
   // Primary Cashfree PG v3 Checkout
+  const safePaymentLink = safeExternalHttpUrl(orderData.paymentLink);
   if (!orderData.paymentSessionId) {
-    if (orderData.paymentLink && typeof window !== 'undefined') {
-      window.location.href = orderData.paymentLink;
+    if (safePaymentLink && typeof window !== 'undefined') {
+      window.location.href = safePaymentLink;
       return { status: 'redirecting', orderId };
     }
     throw new Error('Cashfree payment session could not be initialized.');
@@ -203,8 +205,8 @@ export async function executeRmsOrderCheckout(params: {
   );
 
   if (!cfReady) {
-    if (orderData.paymentLink && typeof window !== 'undefined') {
-      window.location.href = orderData.paymentLink;
+    if (safePaymentLink && typeof window !== 'undefined') {
+      window.location.href = safePaymentLink;
       return { status: 'redirecting', orderId };
     }
     throw new Error('Could not load Cashfree payment gateway script. Please check your internet connection or ad-blocker.');

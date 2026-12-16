@@ -8,6 +8,7 @@
 
 import { supabase, supabaseUntyped } from '../supabase/client';
 import type { FileMetadata } from '../types/database';
+import { validateDocumentUpload } from '../utils/security';
 
 export interface UploadOptions {
   bucket: string;
@@ -26,6 +27,15 @@ export interface UploadResult {
 export async function uploadFile(opts: UploadOptions): Promise<UploadResult> {
   const { bucket, path, file, entityType, entityId } = opts;
 
+  if (!path || path.includes('..') || path.startsWith('/') || path.includes('\\')) {
+    return { metadata: null, publicUrl: null, error: 'Invalid upload storage path.' };
+  }
+
+  const validation = validateDocumentUpload(file);
+  if (!validation.valid) {
+    return { metadata: null, publicUrl: null, error: validation.error || 'Invalid file upload.' };
+  }
+
   const { error: upErr } = await supabase.storage
     .from(bucket)
     .upload(path, file, { upsert: true, contentType: file.type });
@@ -40,7 +50,7 @@ export async function uploadFile(opts: UploadOptions): Promise<UploadResult> {
     .insert({
       storage_bucket: bucket,
       storage_path: path,
-      file_name: file.name,
+      file_name: validation.sanitizedName,
       mime_type: file.type,
       size_bytes: file.size,
       entity_type: entityType ?? null,

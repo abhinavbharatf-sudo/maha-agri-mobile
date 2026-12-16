@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, useCallback, useMemo, t
 import type { Session, User } from '@supabase/supabase-js';
 import { candidateSupabase } from '../../lib/supabase/client';
 import { normalizeMobileNumber } from '../../lib/utils';
+import { maskPhoneForLog } from '../../lib/utils/security';
 import type { RmsCandidateProfile } from '../lib/types';
 import { getCandidateProfile } from '../lib/api';
 import { ensureLeadExists } from '../../crm/lib/api';
@@ -234,7 +235,7 @@ export function CandidateAuthProvider({ children }: { children: ReactNode }) {
     
     console.log(`[FRONTEND LOG] ${timestamp} - Calling sendOTP() from whatapi.ts (which triggers action: 'generateOtp')`);
     const res = await sendOTP(phone);
-    console.log(`[FRONTEND LOG] ${timestamp} - Edge function returned:`, res);
+    console.log(`[FRONTEND LOG] ${timestamp} - Edge function returned: success=${Boolean(res?.success)}`);
     
     return { error: res.success ? null : (res.error || 'Failed to send OTP') };
   }, []);
@@ -246,7 +247,6 @@ export function CandidateAuthProvider({ children }: { children: ReactNode }) {
     // 0. Reset previous profile and session to prevent cross-account bleeding during auth switch
     setProfile(null);
     setSession(null);
-    setVerifiedMobile(cleanMobile);
 
     // 1. Verify against Edge Function securely
     const verifyRes = await verifyCustomOtp(phone, token);
@@ -309,11 +309,11 @@ export function CandidateAuthProvider({ children }: { children: ReactNode }) {
     try {
       const inCooldown = await isWelcomeMessageInCooldown(phone);
       if (!inCooldown) {
-        console.log(`[verifyOtp] Sending welcome template to ${phone} (server-side cooldown check passed)...`);
+        console.log(`[verifyOtp] Sending welcome template to ${maskPhoneForLog(phone)} (server-side cooldown check passed)...`);
         const sendRes = await sendWelcomeTemplate(phone);
-        console.log(`[verifyOtp] Welcome template response:`, sendRes);
+        console.log(`[verifyOtp] Welcome template dispatch completed: success=${Boolean(sendRes?.success)}`);
       } else {
-        console.log(`[verifyOtp] Welcome message cooldown active (< 24h) for ${phone}, skipping duplicate.`);
+        console.log(`[verifyOtp] Welcome message cooldown active (< 24h) for ${maskPhoneForLog(phone)}, skipping duplicate.`);
       }
     } catch (err) {
       console.error('Failed to dispatch welcome WhatsApp message:', err);
