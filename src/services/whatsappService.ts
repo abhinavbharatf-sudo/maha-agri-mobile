@@ -150,7 +150,9 @@ export async function isWelcomeMessageInCooldown(phone: string): Promise<boolean
   const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
   try {
-    const { data, error } = await supabase
+    const candSess = (await candidateSupabase.auth.getSession()).data.session;
+    const client = candSess ? candidateSupabase : supabase;
+    const { data, error } = await client
       .from('whatsapp_message_logs' as never)
       .select('id, sent_at')
       .eq('mobile_number', recipient)
