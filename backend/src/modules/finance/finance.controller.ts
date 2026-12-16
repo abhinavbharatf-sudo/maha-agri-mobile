@@ -5,8 +5,10 @@
 
 import { Controller, Get, Post, Body } from '@nestjs/common';
 import { FinanceService } from './finance.service';
+import { Roles } from '../../common/auth-decorators';
 
 @Controller('api/v1/finance')
+@Roles('admin', 'super_admin', 'finance')
 export class FinanceController {
   constructor(private readonly financeService: FinanceService) {}
 

@@ -5,8 +5,10 @@
 
 import { Controller, Get, Post, Body } from '@nestjs/common';
 import { AuditService } from './audit.service';
+import { Roles } from '../../common/auth-decorators';
 
 @Controller('api/v1/audit')
+@Roles('admin', 'super_admin')
 export class AuditController {
   constructor(private readonly auditService: AuditService) {}
 

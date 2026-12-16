@@ -9,6 +9,7 @@ import { IsString, IsNotEmpty, IsOptional, IsIn, IsUUID } from 'class-validator'
 import { RmsPaymentService } from '../services/rms-payment.service';
 import { SupabaseJwtAuthGuard, type AuthenticatedSupabaseUser } from '../guards/supabase-jwt-auth.guard';
 import { CurrentUser } from '../decorators/current-user.decorator';
+import { Public, Roles } from '../../../common/auth-decorators';
 
 export class CreateRmsOrderDto {
   @IsUUID()
@@ -90,6 +91,7 @@ export class RmsPaymentController {
   constructor(private readonly rmsPaymentService: RmsPaymentService) {}
 
   @Post('waive')
+  @Roles('admin', 'super_admin', 'hr', 'hr_manager')
   @UseGuards(SupabaseJwtAuthGuard)
   @HttpCode(HttpStatus.OK)
   async waivePayment(
@@ -141,6 +143,7 @@ export class RmsPaymentController {
 
   // Server-to-server Cashfree / Razorpay webhook authenticated strictly via HMAC signature
   @Post('webhooks')
+  @Public()
   @HttpCode(HttpStatus.OK)
   async handleWebhook(
     @Body() body: any,

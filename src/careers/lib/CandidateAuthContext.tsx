@@ -17,7 +17,7 @@ interface CandidateAuthContextValue {
   verifiedMobile: string;
   loading: boolean;
   profileLoading: boolean;
-  requestOtp: (mobile: string) => Promise<{ error: string | null }>;
+  requestOtp: (mobile: string, cfTurnstileToken?: string) => Promise<{ error: string | null }>;
   verifyOtp: (mobile: string, token: string) => Promise<{ error: string | null; isNewUser: boolean }>;
   setVerifiedMobile: (mobile: string) => void;
   signOut: () => Promise<void>;
@@ -228,13 +228,13 @@ export function CandidateAuthProvider({ children }: { children: ReactNode }) {
     };
   }, [loadProfile, storedMobile]);
 
-  const requestOtp = useCallback(async (mobile: string) => {
+  const requestOtp = useCallback(async (mobile: string, cfTurnstileToken?: string) => {
     const timestamp = new Date().toISOString();
     console.log(`[FRONTEND LOG] ${timestamp} - User clicked Send OTP. Triggering requestOtp()`);
     const phone = `+91${normalizeMobileNumber(mobile)}`;
     
     console.log(`[FRONTEND LOG] ${timestamp} - Calling sendOTP() from whatapi.ts (which triggers action: 'generateOtp')`);
-    const res = await sendOTP(phone);
+    const res = await sendOTP(phone, cfTurnstileToken ? { cfTurnstileToken } : undefined);
     console.log(`[FRONTEND LOG] ${timestamp} - Edge function returned: success=${Boolean(res?.success)}`);
     
     return { error: res.success ? null : (res.error || 'Failed to send OTP') };

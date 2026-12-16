@@ -6,8 +6,10 @@
 import { Controller, Get, Post, HttpCode, HttpStatus } from '@nestjs/common';
 import { SecurityComplianceService } from '../services/security-compliance.service';
 import { SecurityReadinessService } from '../services/security-readiness.service';
+import { Roles } from '../../../common/auth-decorators';
 
 @Controller('api/v1/security')
+@Roles('admin', 'super_admin')
 export class SecurityAssuranceController {
   constructor(
     private readonly complianceService: SecurityComplianceService,

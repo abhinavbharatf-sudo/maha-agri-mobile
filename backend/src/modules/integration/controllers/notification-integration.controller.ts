@@ -6,6 +6,7 @@
 import { Controller, Post, Get, Body, HttpCode, HttpStatus } from '@nestjs/common';
 import { NotificationEngineService } from '../services/notification-engine.service';
 import { NotificationCategory } from '../adapters/notification/notification.adapter.interface';
+import { Roles } from '../../../common/auth-decorators';
 
 export class SendNotificationDto {
   recipient!: string;
@@ -16,6 +17,7 @@ export class SendNotificationDto {
 }
 
 @Controller('api/v1/integration/notifications')
+@Roles('admin', 'super_admin', 'hr', 'hr_manager')
 export class NotificationIntegrationController {
   constructor(private readonly notificationService: NotificationEngineService) {}
 

@@ -5,6 +5,7 @@
 // ============================================================================
 
 import { Controller, Post, Get, Body, Param, Query, HttpCode, HttpStatus, UnauthorizedException } from '@nestjs/common';
+import { Public, Roles } from '../../../common/auth-decorators';
 import { PlatformAuthService } from '../services/platform-auth.service';
 import { PlatformNotificationService, NotificationChannel } from '../services/platform-notification.service';
 import { PlatformAuditService } from '../services/platform-audit.service';
@@ -51,18 +52,21 @@ export class PlatformCoreController {
   ) {}
 
   @Post('auth/send-otp')
+  @Public()
   @HttpCode(HttpStatus.OK)
   async sendOtp(@Body() body: SendOtpDto) {
     return this.authService.sendOtp(body.mobileNumber);
   }
 
   @Post('auth/verify-otp')
+  @Public()
   @HttpCode(HttpStatus.OK)
   async verifyOtp(@Body() body: VerifyOtpDto) {
     return this.authService.verifyOtpAndLogin(body.mobileNumber, body.otp);
   }
 
   @Post('super-admin/login')
+  @Public()
   @HttpCode(HttpStatus.OK)
   async superAdminLogin(@Body() body: SuperAdminLoginDto) {
     this.authService.assertDemoAuthenticationEnabled();
@@ -80,18 +84,21 @@ export class PlatformCoreController {
   }
 
   @Post('security/tamper-evident-audit')
+  @Roles('admin', 'super_admin')
   @HttpCode(HttpStatus.CREATED)
   async createTamperEvidentAuditLog(@Body() body: CreateTamperAuditDto) {
     return this.readinessService.generateTamperEvidentAuditLog(body.moduleName, body.action, body.actorUserId, body.payload);
   }
 
   @Post('dr/simulate-restore')
+  @Roles('admin', 'super_admin')
   @HttpCode(HttpStatus.OK)
   async simulateDisasterRecoveryRestore() {
     return this.readinessService.simulateDisasterRecoveryRestore();
   }
 
   @Get('compliance/retention')
+  @Roles('admin', 'super_admin')
   async getComplianceRetentionStatus() {
     return this.readinessService.getComplianceRetentionStatus();
   }

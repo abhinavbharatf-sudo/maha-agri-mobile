@@ -84,6 +84,63 @@ function generateSecureOtpCode(): string {
   return String(100_000 + (randomValues[0] % otpRange));
 }
 
+const edgeUsedTurnstileTokens = new Map<string, number>();
+
+async function verifyTurnstileOnEdge(
+  token: string,
+  expectedAction: string,
+  clientIp: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const secret = (Deno.env.get("TURNSTILE_SECRET_KEY") || Deno.env.get("TURNSTILE_SECRET") || "").trim();
+  const required = Deno.env.get("TURNSTILE_REQUIRED") === "true";
+  if (!secret && !required) {
+    return { ok: true };
+  }
+
+  const expectedHostnames = new Set(
+    (Deno.env.get("TURNSTILE_HOSTNAMES") || "")
+      .split(",")
+      .map((h) => h.trim().toLowerCase())
+      .filter(Boolean),
+  );
+
+  if (!secret || !token || token.length > 2048 || expectedHostnames.size === 0) {
+    return { ok: false, error: "Security verification failed. Please retry." };
+  }
+
+  const now = Date.now();
+  for (const [k, exp] of edgeUsedTurnstileTokens.entries()) {
+    if (exp <= now) edgeUsedTurnstileTokens.delete(k);
+  }
+  if (edgeUsedTurnstileTokens.has(token)) {
+    return { ok: false, error: "Security token already used. Please refresh and retry." };
+  }
+
+  try {
+    const params = new URLSearchParams({ secret, response: token });
+    if (clientIp) params.set("remoteip", clientIp);
+
+    const resp = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      signal: AbortSignal.timeout(10_000),
+      body: params,
+    });
+    if (!resp.ok) {
+      return { ok: false, error: "Unable to verify security check. Please retry." };
+    }
+    const result = await resp.json().catch(() => ({}));
+    const host = typeof result?.hostname === "string" ? result.hostname.trim().toLowerCase() : "";
+    if (!result?.success || result?.action !== expectedAction || !expectedHostnames.has(host)) {
+      return { ok: false, error: "Security verification rejected. Please retry." };
+    }
+    edgeUsedTurnstileTokens.set(token, now + 10 * 60 * 1000);
+    return { ok: true };
+  } catch {
+    return { ok: false, error: "Security verification unreachable. Please retry." };
+  }
+}
+
 function normalizeMobile(phone: string): string {
   let cleaned = phone.replace(/[\+\s\-\(\)]/g, "");
   if (cleaned.length === 10) {
@@ -817,7 +874,22 @@ Deno.serve(async (req: Request) => {
     if (payload.action === "generateOtp" || payload.action === "sendOtp") {
       const phone = normalizeMobile(payload.phone);
       const clientIp = (req.headers.get("cf-connecting-ip") || req.headers.get("x-real-ip") || "").trim();
-      
+      const rawTurnstileToken = typeof payload.cfTurnstileToken === "string"
+        ? payload.cfTurnstileToken.trim()
+        : (typeof payload["cf-turnstile-response"] === "string" ? payload["cf-turnstile-response"].trim() : "");
+
+      const turnstileCheck = await verifyTurnstileOnEdge(rawTurnstileToken, "otp_login", clientIp);
+      if (!turnstileCheck.ok) {
+        return new Response(JSON.stringify({
+          success: false,
+          code: "BOT_VERIFICATION_FAILED",
+          error: turnstileCheck.error || "Security verification failed.",
+        }), {
+          status: 403,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
       console.log(`[generateOtp] Request received for phone: ${maskPhoneForLog(phone)} (IP: ${clientIp ? 'provided' : 'none'})`);
       
       const otpCode = generateSecureOtpCode();

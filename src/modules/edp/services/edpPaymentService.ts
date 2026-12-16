@@ -5,9 +5,29 @@
  * Mandatory Approved Fixed Fee: ₹2,068 INR per candidate.
  */
 
+import { supabase, candidateSupabase } from '../../../lib/supabase/client';
+
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000';
 const SUBMITTED_ASSESSMENTS_KEY = 'maha_agri_submitted_entrepreneur_assessments_v1';
 export const PENDING_PAYMENT_ORDER_KEY = 'maha_agri_edp_pending_order_v1';
+
+async function getEdpAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+  try {
+    const candSess = (await candidateSupabase.auth.getSession()).data.session;
+    const staffSess = candSess ? null : (await supabase.auth.getSession()).data.session;
+    const token = candSess?.access_token || staffSess?.access_token;
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  } catch {
+    // Backend rejects unauthenticated protected calls cleanly
+  }
+  return headers;
+}
 
 // Mandatory Approved Fixed EDP Training Fee: ₹2,068 INR
 export const EDP_STANDARD_TRAINING_FEE_INR = 2068;
@@ -69,10 +89,7 @@ class EdpPaymentService {
     try {
       const response = await fetch(`${API_BASE_URL}/api/v1/edp/candidates/sync-assessment`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
+        headers: await getEdpAuthHeaders(),
         body: JSON.stringify(params),
       });
 
@@ -99,10 +116,7 @@ class EdpPaymentService {
     try {
       const response = await fetch(`${API_BASE_URL}/api/v1/integration/payment/orders`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
+        headers: await getEdpAuthHeaders(),
         body: JSON.stringify({
           amount: EDP_STANDARD_TRAINING_FEE_INR,
           receipt: params.candidateId,
@@ -146,7 +160,7 @@ class EdpPaymentService {
         `${API_BASE_URL}/api/v1/integration/payment/orders/${encodeURIComponent(orderId)}/status`,
         {
           method: 'GET',
-          headers: { Accept: 'application/json' },
+          headers: await getEdpAuthHeaders(),
         },
       );
 
@@ -185,10 +199,7 @@ class EdpPaymentService {
     try {
       const response = await fetch(`${API_BASE_URL}/api/v1/integration/payment/verify`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
+        headers: await getEdpAuthHeaders(),
         body: JSON.stringify(params),
       });
 
@@ -217,10 +228,7 @@ class EdpPaymentService {
         `${API_BASE_URL}/api/v1/edp/candidates/${encodeURIComponent(candidateId)}/activate-portal`,
         {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-          },
+          headers: await getEdpAuthHeaders(),
           body: JSON.stringify({
             transactionRef,
             actorUserId: candidateId,

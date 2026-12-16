@@ -83,6 +83,8 @@ export interface SendOtpMessageOptions {
   language?: string;
   /** Override the auto-generated idempotency key. */
   idempotencyKey?: string;
+  /** Optional Cloudflare Turnstile verification token for bot protection. */
+  cfTurnstileToken?: string;
 }
 
 export interface SendOtpMessageResult {
@@ -330,7 +332,8 @@ export async function sendOTP(
     const data = await dedupe(idKey, () =>
       callEdgeFunction({
         action: 'generateOtp',
-        phone: phone
+        phone: phone,
+        ...(options?.cfTurnstileToken ? { cfTurnstileToken: options.cfTurnstileToken } : {}),
       }),
     );
 

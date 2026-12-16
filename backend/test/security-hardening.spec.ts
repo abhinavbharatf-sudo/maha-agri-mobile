@@ -1,4 +1,10 @@
-import { BadRequestException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import * as crypto from 'crypto';
 import { LocalStorageProvider } from '../src/modules/integration/adapters/storage/local-storage.adapter';
 import { OtpVerificationService } from '../src/modules/integration/services/otp-verification.service';
 import { WhatsAppOtpAdapter } from '../src/modules/integration/adapters/otp/whatsapp-otp.adapter';
@@ -9,6 +15,25 @@ import {
   isOriginAllowed,
   securityHeadersMiddleware,
 } from '../src/common/http-security';
+import { GlobalJwtAuthGuard } from '../src/common/global-auth.guard';
+import { RolesGuard } from '../src/common/roles.guard';
+import { TurnstileGuard } from '../src/common/turnstile.guard';
+import { AllExceptionsFilter } from '../src/common/all-exceptions.filter';
+
+function signHs256Jwt(payload: Record<string, any>, secret: string): string {
+  const b64 = (v: unknown) =>
+    Buffer.from(JSON.stringify(v)).toString('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+  const head = b64({ alg: 'HS256', typ: 'JWT' });
+  const body = b64(payload);
+  const sig = crypto
+    .createHmac('sha256', secret)
+    .update(`${head}.${body}`)
+    .digest('base64')
+    .replace(/=/g, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+  return `${head}.${body}.${sig}`;
+}
 
 describe('Security Hardening Verification', () => {
   describe('LocalStorageProvider path traversal & signed URL checks', () => {
@@ -66,21 +91,11 @@ describe('Security Hardening Verification', () => {
 
   describe('HTTP security middleware (CORS, security headers, rate limiting)', () => {
     it('enforces strict CORS origin allowlist in production while allowing configured domains', () => {
-      expect(
-        isOriginAllowed('https://abfindiagov.org', { nodeEnv: 'production' }),
-      ).toBe(true);
-      expect(
-        isOriginAllowed('https://careers.abfindiagov.org', { nodeEnv: 'production' }),
-      ).toBe(true);
-      expect(
-        isOriginAllowed('https://evil.example', { nodeEnv: 'production' }),
-      ).toBe(false);
-      expect(
-        isOriginAllowed('http://localhost:5173', { nodeEnv: 'production' }),
-      ).toBe(false);
-      expect(
-        isOriginAllowed('http://localhost:5173', { nodeEnv: 'development' }),
-      ).toBe(true);
+      expect(isOriginAllowed('https://abfindiagov.org', { nodeEnv: 'production' })).toBe(true);
+      expect(isOriginAllowed('https://careers.abfindiagov.org', { nodeEnv: 'production' })).toBe(true);
+      expect(isOriginAllowed('https://evil.example', { nodeEnv: 'production' })).toBe(false);
+      expect(isOriginAllowed('http://localhost:5173', { nodeEnv: 'production' })).toBe(false);
+      expect(isOriginAllowed('http://localhost:5173', { nodeEnv: 'development' })).toBe(true);
       expect(isOriginAllowed(undefined, { nodeEnv: 'production' })).toBe(true);
     });
 
@@ -119,9 +134,83 @@ describe('Security Hardening Verification', () => {
       expect(blocked.state.statusCode).toBe(429);
       expect(next).toHaveBeenCalledTimes(2);
 
-      // Webhooks remain exempt even from same IP
       limiter({ method: 'POST', originalUrl: '/api/v1/integration/rms/payment/webhook', ip: '1.2.3.4', headers: {} } as any, makeRes().res, next);
       expect(next).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  describe('GlobalJwtAuthGuard, RolesGuard, TurnstileGuard & AllExceptionsFilter', () => {
+    const makeCtx = (req: any, overrides: Record<string, any> = {}) => {
+      const reflector = {
+        getAllAndOverride: (key: string) => overrides[key],
+      } as unknown as Reflector;
+      const ctx: any = {
+        getHandler: () => ({}),
+        getClass: () => ({}),
+        switchToHttp: () => ({ getRequest: () => req }),
+      };
+      return { reflector, ctx };
+    };
+
+    it('rejects missing Bearer JWT on protected routes and accepts valid HS256 JWT', async () => {
+      const prevSecret = process.env.SUPABASE_JWT_SECRET;
+      process.env.SUPABASE_JWT_SECRET = 'test_jwt_secret_key_for_guard_check';
+      try {
+        const unauth = makeCtx({ headers: {} }, { isPublic: false });
+        const guard1 = new GlobalJwtAuthGuard(unauth.reflector);
+        await expect(guard1.canActivate(unauth.ctx)).rejects.toThrow(UnauthorizedException);
+
+        const pub = makeCtx({ headers: {} }, { isPublic: true });
+        expect(await new GlobalJwtAuthGuard(pub.reflector).canActivate(pub.ctx)).toBe(true);
+
+        const token = signHs256Jwt({ sub: 'usr-123', exp: Math.floor(Date.now() / 1000) + 300 }, 'test_jwt_secret_key_for_guard_check');
+        const req: any = { headers: { authorization: `Bearer ${token}` } };
+        const authed = makeCtx(req, { isPublic: false });
+        expect(await new GlobalJwtAuthGuard(authed.reflector).canActivate(authed.ctx)).toBe(true);
+        expect(req.user.sub).toBe('usr-123');
+      } finally {
+        if (prevSecret === undefined) delete process.env.SUPABASE_JWT_SECRET;
+        else process.env.SUPABASE_JWT_SECRET = prevSecret;
+      }
+    });
+
+    it('enforces @Roles metadata and rejects insufficient roles with 403', async () => {
+      const denied = makeCtx(
+        { user: { sub: 'u1', app_metadata: { role: 'staff' } } },
+        { isPublic: false, roles: ['admin', 'hr'] },
+      );
+      await expect(new RolesGuard(denied.reflector).canActivate(denied.ctx)).rejects.toThrow(ForbiddenException);
+
+      const allowed = makeCtx(
+        { user: { sub: 'u2', app_metadata: { role: 'hr' } } },
+        { isPublic: false, roles: ['admin', 'hr'] },
+      );
+      expect(await new RolesGuard(allowed.reflector).canActivate(allowed.ctx)).toBe(true);
+    });
+
+    it('fails closed on TurnstileGuard when TURNSTILE_REQUIRED=true and token or secret is missing', async () => {
+      const prevReq = process.env.TURNSTILE_REQUIRED;
+      process.env.TURNSTILE_REQUIRED = 'true';
+      try {
+        const guarded = makeCtx({ headers: {}, body: {} }, { turnstileAction: 'otp_login' });
+        await expect(new TurnstileGuard(guarded.reflector).canActivate(guarded.ctx)).rejects.toThrow(ForbiddenException);
+      } finally {
+        if (prevReq === undefined) delete process.env.TURNSTILE_REQUIRED;
+        else process.env.TURNSTILE_REQUIRED = prevReq;
+      }
+    });
+
+    it('sanitizes unhandled 500 exceptions in AllExceptionsFilter without leaking internals', () => {
+      const filter = new AllExceptionsFilter();
+      const state: any = {};
+      const res: any = {
+        status: (code: number) => { state.statusCode = code; return res; },
+        json: (body: any) => { state.body = body; return res; },
+      };
+      const host: any = { switchToHttp: () => ({ getResponse: () => res }) };
+      filter.catch(new Error('postgres://secret-connection-string/fail'), host);
+      expect(state.statusCode).toBe(500);
+      expect(state.body.message).toBe('Internal server error');
     });
   });
 });

@@ -5,6 +5,7 @@ import { useCandidateAuth } from '../lib/CandidateAuthContext';
 import { normalizeMobileNumber } from '../../lib/utils';
 import { maskPhoneForLog } from '../../lib/utils/security';
 import { isDummyOtpMode, verifyDummyOtp, DUMMY_OTP_CODE } from '../lib/dummyOtp';
+import TurnstileWidget, { isTurnstileConfigured } from '../../components/security/TurnstileWidget';
 
 interface OTPLoginModalProps {
   isOpen: boolean;
@@ -25,9 +26,12 @@ export default function OTPLoginModal({ isOpen, onClose, onSuccess, title, subti
   const [error, setError] = useState<string | null>(null);
   const [resendTimer, setResendTimer] = useState(0);
   const [sentSuccess, setSentSuccess] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
   const otpRefs = useRef<(HTMLInputElement | null)[]>([]);
 
   const dummyActive = isDummyOtpMode();
+  const turnstileActive = isTurnstileConfigured() && !dummyActive;
 
   useEffect(() => {
     if (!isOpen) {
@@ -37,6 +41,8 @@ export default function OTPLoginModal({ isOpen, onClose, onSuccess, title, subti
       setError(null);
       setResendTimer(0);
       setSentSuccess(false);
+      setTurnstileToken('');
+      setTurnstileResetKey((k) => k + 1);
     }
   }, [isOpen]);
 
@@ -67,12 +73,22 @@ export default function OTPLoginModal({ isOpen, onClose, onSuccess, title, subti
       return;
     }
     
+    if (turnstileActive && !turnstileToken) {
+      return setError('Please complete the security verification check before requesting OTP.');
+    }
+
     console.log(`[DEBUG] 2. Calling requestOtp() for mobile: ${maskPhoneForLog(mobile)}`);
-    const { error: sendErr } = await requestOtp(mobile);
+    const { error: sendErr } = await requestOtp(mobile, turnstileToken || undefined);
     console.log(`[DEBUG] 6. requestOtp() returned. Error:`, sendErr);
     
     setLoading(false);
-    if (sendErr) return setError(sendErr);
+    if (sendErr) {
+      if (turnstileActive) {
+        setTurnstileToken('');
+        setTurnstileResetKey((k) => k + 1);
+      }
+      return setError(sendErr);
+    }
     setSentSuccess(true);
     setResendTimer(30);
     setTimeout(() => {
@@ -296,9 +312,17 @@ export default function OTPLoginModal({ isOpen, onClose, onSuccess, title, subti
                       <p className="text-sm text-red-600 bg-red-50 px-3 py-2 rounded-lg">{error}</p>
                     )}
 
+                    {turnstileActive && (
+                      <TurnstileWidget
+                        action="otp_login"
+                        onTokenChange={setTurnstileToken}
+                        resetKey={turnstileResetKey}
+                      />
+                    )}
+
                     <button
                       type="submit"
-                      disabled={loading || mobile.length !== 10}
+                      disabled={loading || mobile.length !== 10 || (turnstileActive && !turnstileToken)}
                       className="w-full flex items-center justify-center gap-2 px-6 py-3.5 bg-primary-900 text-white font-semibold rounded-xl hover:bg-primary-800 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
                     >
                       {loading ? (

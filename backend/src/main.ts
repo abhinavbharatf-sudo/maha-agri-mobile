@@ -6,6 +6,7 @@
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module';
+import { AllExceptionsFilter } from './common/all-exceptions.filter';
 import {
   createRateLimitMiddleware,
   isOriginAllowed,
@@ -36,6 +37,8 @@ async function bootstrap() {
     allowedHeaders: 'Content-Type,Authorization,apikey,x-client-info,x-webhook-signature,x-webhook-timestamp,x-razorpay-signature',
     credentials: true,
   });
+
+  app.useGlobalFilters(new AllExceptionsFilter());
 
   // Global Request Validation Pipe
   app.useGlobalPipes(

@@ -5,7 +5,11 @@
 // ============================================================================
 
 import { Module } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
 import { ConfigModule } from '@nestjs/config';
+import { GlobalJwtAuthGuard } from './common/global-auth.guard';
+import { RolesGuard } from './common/roles.guard';
+import { TurnstileGuard } from './common/turnstile.guard';
 import { IdentityModule } from './modules/identity/identity.module';
 import { MasterDataModule } from './modules/master/master.module';
 import { FarmerModule } from './modules/farmer/farmer.module';
@@ -71,6 +75,11 @@ import { EnterpriseIntegrationModule } from './modules/integration/enterprise-in
     ScaleModule,
     SecurityAssuranceModule,
     EnterpriseIntegrationModule,
+  ],
+  providers: [
+    { provide: APP_GUARD, useClass: GlobalJwtAuthGuard },
+    { provide: APP_GUARD, useClass: RolesGuard },
+    { provide: APP_GUARD, useClass: TurnstileGuard },
   ],
 })
 export class AppModule {}

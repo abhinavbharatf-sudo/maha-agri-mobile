@@ -4,12 +4,14 @@
 // ============================================================================
 
 import { Controller, Get, HttpCode, HttpStatus } from '@nestjs/common';
+import { Public, Roles } from '../../common/auth-decorators';
 
 @Controller('api/v1')
 export class HealthController {
   private startTime = Date.now();
 
   @Get('health/liveness')
+  @Public()
   @HttpCode(HttpStatus.OK)
   getLiveness() {
     return {
@@ -20,6 +22,7 @@ export class HealthController {
   }
 
   @Get('health/readiness')
+  @Public()
   @HttpCode(HttpStatus.OK)
   getReadiness() {
     // Probes PostgreSQL Database & Redis Connectivity
@@ -33,6 +36,7 @@ export class HealthController {
   }
 
   @Get('metrics')
+  @Roles('admin', 'super_admin')
   getPrometheusMetrics() {
     const processMemory = process.memoryUsage();
     return `
