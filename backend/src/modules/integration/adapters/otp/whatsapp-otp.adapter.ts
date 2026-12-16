@@ -15,7 +15,9 @@ export class WhatsAppOtpAdapter implements IOtpProviderAdapter {
     const apiToken = process.env.WHATSAPP_BUSINESS_API_TOKEN || 'sandbox_wa_token';
     const isSandbox = apiToken.includes('sandbox');
 
-    this.logger.log(`[${this.providerName}] Sending OTP to ${mobileNumber} (Mode: ${isSandbox ? 'SANDBOX' : 'PRODUCTION'})`);
+    const digits = mobileNumber.replace(/\D/g, '');
+    const maskedMobile = digits.length > 4 ? `******${digits.slice(-4)}` : '[MASKED]';
+    this.logger.log(`[${this.providerName}] Sending OTP to ${maskedMobile} (Mode: ${isSandbox ? 'SANDBOX' : 'PRODUCTION'})`);
 
     // Simulated API call to WhatsApp Cloud API
     const transactionId = `WA-OTP-${Date.now()}-${Math.floor(Math.random() * 1000)}`;

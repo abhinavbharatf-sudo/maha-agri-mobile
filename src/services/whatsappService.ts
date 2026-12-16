@@ -38,20 +38,12 @@ function getWhatsAppFormattedPhone(phone: string): string {
  * Checks if WhatsApp credentials and environment configuration are valid
  */
 function validateWhatsAppCredentials(): { valid: boolean; error?: string } {
-  const isProd = import.meta.env.PROD || env.isProduction;
   const supabaseUrl = env.supabaseUrl;
   const anonKey = env.supabaseAnonKey;
 
   if (!supabaseUrl || supabaseUrl.includes('placeholder') || !anonKey || anonKey.includes('placeholder')) {
     const errorMsg = 'WhatsApp API Error: Supabase URL or Anon Key is missing in environment variables.';
     console.error(`[WhatsApp Service CONFIGURATION ERROR] ${errorMsg}`);
-    return { valid: false, error: errorMsg };
-  }
-
-  // Production check
-  if (isProd && (!import.meta.env.VITE_WHATSAPP_API_TOKEN && !import.meta.env.VITE_SUPABASE_ANON_KEY)) {
-    const errorMsg = 'Production Error: VITE_WHATSAPP_API_TOKEN is missing. Production mode cannot fall back to mock mode.';
-    console.error(`[WhatsApp Service PRODUCTION CRITICAL] ${errorMsg}`);
     return { valid: false, error: errorMsg };
   }
 
@@ -88,11 +80,24 @@ async function callEdgeFunction(
     if (options?.idempotencyKey) payload.idempotencyKey = options.idempotencyKey;
     if (options?.applicationId) payload.applicationId = options.applicationId;
 
-    console.log(`[WhatsApp Service] Invoking live API for template '${templateName}' to ${phone}`);
-    
-    // Invoke edge function securely
+    let sessionToken = '';
+    try {
+      const candSess = (await candidateSupabase.auth.getSession()).data.session;
+      sessionToken = candSess?.access_token || '';
+      if (!sessionToken) {
+        const staffSess = (await supabase.auth.getSession()).data.session;
+        sessionToken = staffSess?.access_token || '';
+      }
+    } catch {
+      // Proceed cleanly; Edge Function enforces caller authentication
+    }
+
+    console.log(`[WhatsApp Service] Invoking live API for template '${templateName}'.`);
+
+    // Invoke edge function with authenticated caller Bearer token
     const { data, error } = await supabase.functions.invoke('whatsapp', {
-      body: payload
+      body: payload,
+      ...(sessionToken ? { headers: { Authorization: `Bearer ${sessionToken}` } } : {}),
     });
 
     if (error) {
@@ -111,7 +116,12 @@ async function callEdgeFunction(
       };
     }
 
-    console.log('[WhatsApp Service REAL DISPATCH SUCCESS]:', data);
+    console.log('[WhatsApp Service REAL DISPATCH SUCCESS]:', {
+      success: Boolean(data?.success),
+      sent: Boolean(data?.sent),
+      skipped: Boolean(data?.skipped),
+      cooldownActive: Boolean(data?.cooldownActive),
+    });
     return {
       success: true,
       skipped: data?.skipped,

@@ -3,7 +3,7 @@
  * Abhinav Bharat Foundation Enterprise & MAHA-AGRI Government Digital Operations Platform
  *
  * Seed accounts for automatic platform, role, and permission detection.
- * Passwords default to enterprise specification per platform.
+ * Development-only seed identities; authentication credentials are supplied by the caller.
  */
 
 export interface EnterpriseUserAccount {
@@ -21,7 +21,7 @@ export interface EnterpriseUserAccount {
 
 export const ENTERPRISE_SEED_ACCOUNTS: EnterpriseUserAccount[] = [
   // ============================================================================
-  // PLATFORM 1: ABHINAV BHARAT FOUNDATION ENTERPRISE (Default Password: Abf@12345)
+  // PLATFORM 1: ABHINAV BHARAT FOUNDATION ENTERPRISE
   // ============================================================================
   {
     id: 'user-abf-01',

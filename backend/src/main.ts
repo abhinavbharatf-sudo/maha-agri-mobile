@@ -6,14 +6,34 @@
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module';
+import {
+  createRateLimitMiddleware,
+  isOriginAllowed,
+  securityHeadersMiddleware,
+} from './common/http-security';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, { rawBody: true });
+  const expressApp = app.getHttpAdapter().getInstance();
+  expressApp.disable('x-powered-by');
+  if (process.env.TRUST_PROXY === 'true') {
+    expressApp.set('trust proxy', 1);
+  }
 
-  // Enable CORS for React/Next.js Web Admin & Mobile Client
+  app.use(securityHeadersMiddleware);
+  app.use(createRateLimitMiddleware());
+
+  // Enable strict allowlisted CORS for verified frontend domains & local/tunnel QA
   app.enableCors({
-    origin: '*',
+    origin: (origin, callback) => {
+      if (isOriginAllowed(origin)) {
+        callback(null, true);
+      } else {
+        callback(new Error('Origin not allowed by CORS policy'), false);
+      }
+    },
     methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
+    allowedHeaders: 'Content-Type,Authorization,apikey,x-client-info,x-webhook-signature,x-webhook-timestamp,x-razorpay-signature',
     credentials: true,
   });
 

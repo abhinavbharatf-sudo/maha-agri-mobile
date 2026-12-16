@@ -51,7 +51,7 @@ export class NotificationCommunicationService {
       createdAt: new Date().toISOString(),
     };
 
-    console.log(`[Notification Engine] Dispatched ${channel} message ${messageCode} to ${recipientContact} via ${providerName}`);
+    console.log(`[Notification Engine] Dispatched ${channel} message ${messageCode} via ${providerName}`);
     return msg;
   }
 }

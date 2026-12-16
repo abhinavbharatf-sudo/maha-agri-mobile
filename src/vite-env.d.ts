@@ -10,10 +10,11 @@ interface ImportMetaEnv {
   readonly VITE_APP_NAME?: string;
   readonly VITE_APP_ENV?: 'development' | 'staging' | 'production';
   readonly VITE_WHATSAPP_API_URL: string;
-  readonly VITE_WHATSAPP_API_KEY: string;
-  readonly VITE_WHATSAPP_API_TOKEN?: string;
   readonly VITE_WHATSAPP_OTP_TEMPLATE: string;
   readonly VITE_ENABLE_DUMMY_OTP?: string;
+  readonly VITE_ENABLE_DEMO_AUTH?: string;
+  readonly VITE_ENABLE_AGRIDOOT_DEMO_MODE?: string;
+  readonly VITE_TURNSTILE_SITE_KEY?: string;
 }
 
 interface ImportMeta {

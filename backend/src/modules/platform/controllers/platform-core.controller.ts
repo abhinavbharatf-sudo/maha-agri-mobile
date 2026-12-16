@@ -65,6 +65,7 @@ export class PlatformCoreController {
   @Post('super-admin/login')
   @HttpCode(HttpStatus.OK)
   async superAdminLogin(@Body() body: SuperAdminLoginDto) {
+    this.authService.assertDemoAuthenticationEnabled();
     if (body.twoFactorToken !== '2FA-MAHA-9999' || !body.deviceId) {
       throw new UnauthorizedException('Super Admin 2FA Token or Device Verification Failed');
     }

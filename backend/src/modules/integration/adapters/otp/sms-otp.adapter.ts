@@ -14,7 +14,9 @@ export class SmsOtpAdapter implements IOtpProviderAdapter {
   async sendOtp(mobileNumber: string, otp: string): Promise<OtpSendResult> {
     const gatewayUrl = process.env.CDAC_SMS_GATEWAY_URL || 'https://sms.cdac.gov.in/api/v1/send';
 
-    this.logger.log(`[${this.providerName}] Sending SMS OTP Fallback to ${mobileNumber}`);
+    const digits = mobileNumber.replace(/\D/g, '');
+    const maskedMobile = digits.length > 4 ? `******${digits.slice(-4)}` : '[MASKED]';
+    this.logger.log(`[${this.providerName}] Sending SMS OTP Fallback to ${maskedMobile}`);
 
     const transactionId = `SMS-OTP-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
 

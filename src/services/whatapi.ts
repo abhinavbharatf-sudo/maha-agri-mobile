@@ -17,6 +17,7 @@
  */
 
 import env from '../lib/config/env';
+import { supabase, candidateSupabase } from '../lib/supabase/client';
 import { WHATSAPP_TEMPLATE_SLUGS } from './whatsappTemplates';
 
 const EDGE_URL = `${env.supabaseUrl}/functions/v1/whatsapp`;
@@ -115,11 +116,26 @@ export interface WhatApiDiagnostics {
 // ─── Internal fetch helper ─────────────────────────────────────────────────────
 
 async function callEdgeFunction(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  let authToken = env.supabaseAnonKey;
+  if (body.action === 'sendTemplate') {
+    try {
+      const staffSess = (await supabase.auth.getSession()).data.session;
+      const candSess = staffSess ? null : (await candidateSupabase.auth.getSession()).data.session;
+      const sessionToken = staffSess?.access_token || candSess?.access_token;
+      if (sessionToken) {
+        authToken = sessionToken;
+      }
+    } catch {
+      // Edge Function rejects unauthenticated sendTemplate calls
+    }
+  }
+
   const res = await fetch(EDGE_URL, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${env.supabaseAnonKey}`,
+      Authorization: `Bearer ${authToken}`,
+      apikey: env.supabaseAnonKey,
     },
     body: JSON.stringify(body),
   });
@@ -310,7 +326,6 @@ export async function sendOTP(
   try {
     if (!phone?.trim()) return { success: false, error: 'Phone number is required.' };
 
-    console.log('[DEBUG] whatapi.ts: sendOTP() called. Sending request to Edge Function...');
     const idKey = options?.idempotencyKey ?? `otpmsg:${phone}`;
     const data = await dedupe(idKey, () =>
       callEdgeFunction({
@@ -318,7 +333,6 @@ export async function sendOTP(
         phone: phone
       }),
     );
-    console.log('[DEBUG] whatapi.ts: Edge Function response received:', data);
 
     return {
       success: true,

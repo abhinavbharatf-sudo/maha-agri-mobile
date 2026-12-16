@@ -29,6 +29,9 @@ function sanitizeLogPayload(payload: Record<string, any>): Record<string, unknow
   if ("phone" in safeLogPayload) safeLogPayload.phone = maskPhoneForLog(safeLogPayload.phone);
   if ("number" in safeLogPayload) safeLogPayload.number = maskPhoneForLog(safeLogPayload.number);
   if ("otp" in safeLogPayload) safeLogPayload.otp = "******";
+  if (Array.isArray(safeLogPayload.variables)) {
+    safeLogPayload.variables = safeLogPayload.variables.map(() => "[REDACTED]");
+  }
   if (
     (safeLogPayload.type === "otp" ||
       safeLogPayload.template === "otp" ||
@@ -39,7 +42,7 @@ function sanitizeLogPayload(payload: Record<string, any>): Record<string, unknow
     safeLogPayload.var1 = "******";
   } else {
     for (const key of Object.keys(safeLogPayload)) {
-      if (/^var\d+$/.test(key) && safeLogPayload[key]) {
+      if (/^var\d+$/.test(key)) {
         safeLogPayload[key] = "[REDACTED]";
       }
     }
@@ -48,6 +51,37 @@ function sanitizeLogPayload(payload: Record<string, any>): Record<string, unknow
     safeLogPayload.data = "[REDACTED_DATA]";
   }
   return safeLogPayload;
+}
+
+function sanitizeProviderResponse(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object") return {};
+  const response = value as Record<string, unknown>;
+  const messages = Array.isArray(response.messages) ? response.messages : [];
+  const firstMessage = messages[0] && typeof messages[0] === "object"
+    ? (messages[0] as Record<string, unknown>)
+    : {};
+  const rawMessageId = response.messageId || response.message_id || response.id || firstMessage.id;
+  const messageId = typeof rawMessageId === "string" ? rawMessageId.trim() : "";
+  const status = typeof response.status === "string" ? response.status : undefined;
+  const success = typeof response.success === "boolean" ? response.success : undefined;
+
+  return {
+    ...(messageId ? { messageId, message_id: messageId, id: messageId } : {}),
+    ...(status ? { status } : {}),
+    ...(success !== undefined ? { success } : {}),
+  };
+}
+
+function generateSecureOtpCode(): string {
+  const otpRange = 900_000;
+  const rejectionLimit = Math.floor(0x1_0000_0000 / otpRange) * otpRange;
+  const randomValues = new Uint32Array(1);
+
+  do {
+    crypto.getRandomValues(randomValues);
+  } while (randomValues[0] >= rejectionLimit);
+
+  return String(100_000 + (randomValues[0] % otpRange));
 }
 
 function normalizeMobile(phone: string): string {
@@ -709,7 +743,7 @@ async function callWhatApiWebhook(payload: Record<string, any>) {
       if (status === 200) {
         console.log(`[Success] ${logInfo}`);
         const data = await response.json().catch(() => ({}));
-        return data;
+        return sanitizeProviderResponse(data);
       } 
       
       if ([400, 401, 403, 404].includes(status)) {
@@ -745,8 +779,8 @@ async function callWhatApiWebhook(payload: Record<string, any>) {
         throw err; // Already logged and fatal
       }
       
-      const logInfo = `Phone: ${payload.number || payload.phone} | Type: ${payload.message || payload.type} | Time: ${requestTime} | Status: Network Error`;
-      console.warn(`[Retry ${attempt}/${maxRetries}] ${logInfo} | Error: ${errorMsg}`);
+      const logInfo = `Phone: ${maskPhoneForLog(payload.number || payload.phone)} | Type: ${payload.message || payload.type} | Time: ${requestTime} | Status: Network Error`;
+      console.warn(`[Retry ${attempt}/${maxRetries}] ${logInfo} | Error: Network or provider failure`);
       
       if (attempt <= maxRetries) {
         await sleep(1000 * attempt);
@@ -786,7 +820,7 @@ Deno.serve(async (req: Request) => {
       
       console.log(`[generateOtp] Request received for phone: ${maskPhoneForLog(phone)} (IP: ${clientIp ? 'provided' : 'none'})`);
       
-      const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+      const otpCode = generateSecureOtpCode();
       
       const encoder = new TextEncoder();
       const data = encoder.encode(otpCode);
@@ -900,7 +934,13 @@ Deno.serve(async (req: Request) => {
         });
       }
 
-      console.log(`[verifyOtp] Verification RPC Result:`, JSON.stringify(verifyResult));
+      console.log(`[verifyOtp] Verification RPC Result:`, JSON.stringify({
+        success: Boolean(verifyResult?.success),
+        code: verifyResult?.code,
+        status: verifyResult?.status,
+        remaining: verifyResult?.remaining,
+        retry_after: verifyResult?.retry_after,
+      }));
 
       if (!verifyResult.success) {
         const responseHeaders: Record<string, string> = {
@@ -956,7 +996,7 @@ Deno.serve(async (req: Request) => {
          }
       }
 
-      console.log(`[verifyOtp] Existing user lookup result: existingUserId=${existingUserId}`);
+      console.log(`[verifyOtp] Existing user lookup completed: found=${Boolean(existingUserId)}`);
 
       const isNewUser = !existingUserId;
       const defaultSyntheticEmail = `${raw10Digit}@maha-agri.test`;
@@ -987,11 +1027,11 @@ Deno.serve(async (req: Request) => {
           updatePayload.email_confirm = true;
         }
 
-        const { data: updateData, error: updateError } = await supabase.auth.admin.updateUserById(
+        const { error: updateError } = await supabase.auth.admin.updateUserById(
           existingUserId,
           updatePayload,
         );
-        console.log(`[verifyOtp] updateUserById() status: userId=${updateData?.user?.id || existingUserId}, error=${updateError?.message || 'none'}`);
+        console.log(`[verifyOtp] updateUserById() completed: success=${!updateError}`);
         if (updateError) {
           return new Response(JSON.stringify({ error: updateError.message }), { status: 500, headers: corsHeaders });
         }
@@ -1003,7 +1043,7 @@ Deno.serve(async (req: Request) => {
           phone_confirm: true,
           email_confirm: true,
         });
-        console.log(`[verifyOtp] createUser() status: userId=${createData?.user?.id || 'none'}, error=${createError?.message || 'none'}`);
+        console.log(`[verifyOtp] createUser() completed: success=${Boolean(createData?.user?.id) && !createError}`);
         if (createError) {
           // If user already exists in auth.users, find and update them safely
           if (createError.message?.toLowerCase().includes('already') || (createError as any).status === 422) {
@@ -1068,7 +1108,7 @@ Deno.serve(async (req: Request) => {
               updated_at: new Date().toISOString()
             })
             .eq('id', existingLead.id);
-          console.log(`[verifyOtp] Reused existing CRM Lead: ${existingLead.id} (${existingLead.internal_candidate_id})`);
+          console.log('[verifyOtp] Reused existing CRM lead.');
         } else {
           const { data: newLead, error: leadErr } = await supabase
             .from('crm_leads')
@@ -1085,7 +1125,7 @@ Deno.serve(async (req: Request) => {
           } else if (newLead) {
             resolvedLeadId = newLead.id;
             resolvedCandidateId = newLead.internal_candidate_id;
-            console.log(`[verifyOtp] Created new CRM Visitor Lead: ${newLead.id} (${newLead.internal_candidate_id})`);
+            console.log('[verifyOtp] Created new CRM visitor lead.');
           }
         }
       } catch (crmErr) {
@@ -1109,16 +1149,103 @@ Deno.serve(async (req: Request) => {
     // PATH B: Manual Template Trigger (Frontend)
     // ==========================================
     if (payload.action === "sendTemplate") {
+      if (!supabaseUrl || !supabaseKey) {
+        return new Response(JSON.stringify({ success: false, error: "Server credentials missing." }), {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const authHeader = req.headers.get("Authorization") || "";
+      const tokenMatch = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+      const token = tokenMatch?.[1]?.trim() || "";
+      if (!token) {
+        return new Response(JSON.stringify({ success: false, code: "UNAUTHORIZED", error: "Bearer authentication token required." }), {
+          status: 401,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
       const phone = normalizeMobile(payload.phone);
       const template = payload.template;
       const variables = payload.variables || [];
-      const supabase = createClient(supabaseUrl, supabaseKey);
+      const supabase = createClient(supabaseUrl, supabaseKey, {
+        auth: { autoRefreshToken: false, persistSession: false },
+      });
 
       const isWelcomeTemplate = (
         template === "welcome" ||
         template === "welcome_recruitment" ||
         template === "welcome_to_recruitment_portal"
       );
+
+      let callerAuthorized = token === supabaseKey;
+      if (!callerAuthorized) {
+        const { data: uData, error: uErr } = await supabase.auth.getUser(token);
+        if (uErr || !uData?.user?.id) {
+          return new Response(JSON.stringify({ success: false, code: "UNAUTHORIZED", error: "Invalid or expired authentication token." }), {
+            status: 401,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+
+        const callerUser = uData.user;
+        const { data: prof } = await supabase
+          .from("profiles")
+          .select("is_active, role:rbac_roles(key)")
+          .eq("id", callerUser.id)
+          .maybeSingle();
+        const roleKey = String((prof as any)?.role?.key || "").toLowerCase();
+        const allowedStaffRoles = [
+          "admin",
+          "super_admin",
+          "root_super_admin",
+          "hr",
+          "hr_manager",
+          "staff",
+          "telecaller",
+          "crm",
+          "officer",
+          "director",
+          "coordinator",
+        ];
+
+        if (prof?.is_active && allowedStaffRoles.includes(roleKey)) {
+          callerAuthorized = true;
+        } else {
+          // Authenticated candidate: allow self-welcome or owned application notification to own verified phone
+          const callerPhoneNorm = callerUser.phone ? normalizeMobile(callerUser.phone) : "";
+          const { data: candProf } = await supabase
+            .from("rms_candidate_profiles")
+            .select("id, mobile")
+            .eq("user_id", callerUser.id)
+            .maybeSingle();
+          const profilePhoneNorm = candProf?.mobile ? normalizeMobile(String(candProf.mobile)) : "";
+          const matchesOwnPhone = Boolean(phone) && (callerPhoneNorm === phone || profilePhoneNorm === phone);
+
+          if (matchesOwnPhone && isWelcomeTemplate) {
+            callerAuthorized = true;
+          } else if (matchesOwnPhone && typeof (payload.applicationId || payload.application_id) === "string") {
+            const candidateAppId = String(payload.applicationId || payload.application_id).trim();
+            if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(candidateAppId) && candProf?.id) {
+              const { data: ownedApp } = await supabase
+                .from("rms_applications")
+                .select("id")
+                .eq("id", candidateAppId)
+                .eq("candidate_id", candProf.id)
+                .maybeSingle();
+              callerAuthorized = Boolean(ownedApp?.id);
+            }
+          }
+        }
+      }
+
+      if (!callerAuthorized) {
+        return new Response(JSON.stringify({ success: false, code: "FORBIDDEN", error: "Caller is not authorized to send this WhatsApp template." }), {
+          status: 403,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
 
       // ── 24-Hour Cooldown ONLY for Welcome Template ──────────────────────────
       if (isWelcomeTemplate) {

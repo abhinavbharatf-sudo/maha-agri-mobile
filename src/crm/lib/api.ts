@@ -760,7 +760,7 @@ export async function hasSentWelcomeTemplate(leadId: string): Promise<boolean> {
  */
 export async function ensureLeadExists(mobile: string, userId: string): Promise<CRMLead> {
   const sanitizedMobile = normalizeMobileNumber(mobile);
-  console.log(`[ensureLeadExists] Querying CRM lead for sanitized mobile: ***${sanitizedMobile.slice(-4)}`);
+  console.log('[ensureLeadExists] Querying CRM lead.');
   
   // 1. Check if lead exists (check both 10-digit and prefixed formats)
   const { data: existingLead, error: checkError } = await supabase
@@ -779,7 +779,7 @@ export async function ensureLeadExists(mobile: string, userId: string): Promise<
 
   if (existingLead) {
     // Lead exists: ensure otp_verified_at and updated_at are updated without touching other fields
-    console.log(`[ensureLeadExists] Lead already exists (ID: ${existingLead.id}, Code: ${existingLead.internal_candidate_id}). Updating timestamps.`);
+    console.log('[ensureLeadExists] Existing lead found. Updating timestamps.');
     const updatePayload: Record<string, any> = {
       otp_verified_at: existingLead.otp_verified_at || new Date().toISOString(),
       updated_at: new Date().toISOString()
@@ -803,7 +803,7 @@ export async function ensureLeadExists(mobile: string, userId: string): Promise<
   }
 
   // 2. Create new lead (internal_candidate_id auto-generated via SQL trigger)
-  console.log(`[ensureLeadExists] Creating new Visitor Lead for mobile: ***${sanitizedMobile.slice(-4)}`);
+  console.log('[ensureLeadExists] Creating new visitor lead.');
   let newLead: any = null;
   let insertError: any = null;
 
