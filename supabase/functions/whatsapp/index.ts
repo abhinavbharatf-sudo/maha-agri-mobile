@@ -86,6 +86,14 @@ function generateSecureOtpCode(): string {
 
 const edgeUsedTurnstileTokens = new Map<string, number>();
 
+function isTurnstileTestSecretKey(secret: string): boolean {
+  const clean = (secret || "").trim();
+  return clean === "1x0000000000000000000000000000000AA" ||
+    clean === "2x0000000000000000000000000000000AA" ||
+    clean === "3x0000000000000000000000000000000AA" ||
+    /^[123]x0{15,}[A-Za-z0-9_-]*$/.test(clean);
+}
+
 async function verifyTurnstileOnEdge(
   token: string,
   expectedAction: string,
@@ -93,7 +101,13 @@ async function verifyTurnstileOnEdge(
 ): Promise<{ ok: boolean; error?: string }> {
   const secret = (Deno.env.get("TURNSTILE_SECRET_KEY") || Deno.env.get("TURNSTILE_SECRET") || "").trim();
   const required = Deno.env.get("TURNSTILE_REQUIRED") === "true";
-  if (!secret && !required) {
+  const supaUrl = (Deno.env.get("SUPABASE_URL") || "").trim().toLowerCase();
+  const edgeAppEnv = (Deno.env.get("APP_ENV") || Deno.env.get("TURNSTILE_ENV") || "").trim().toLowerCase();
+  const isLocalEdgeDev =
+    /^https?:\/\/(127\.0\.0\.1|localhost|host\.docker\.internal)(:|\/|$)/i.test(supaUrl) &&
+    (edgeAppEnv === "development" || edgeAppEnv === "test");
+
+  if (!secret && !required && isLocalEdgeDev) {
     return { ok: true };
   }
 
@@ -106,6 +120,12 @@ async function verifyTurnstileOnEdge(
 
   if (!secret || !token || token.length > 2048 || expectedHostnames.size === 0) {
     return { ok: false, error: "Security verification failed. Please retry." };
+  }
+
+  const usingTestSecret = isTurnstileTestSecretKey(secret);
+  const isDummyToken = /^XXXX\.DUMMY\.TOKEN/i.test(token);
+  if (!isLocalEdgeDev && (usingTestSecret || isDummyToken)) {
+    return { ok: false, error: "Dummy security tokens are prohibited in Staging and Production." };
   }
 
   const now = Date.now();
@@ -131,9 +151,24 @@ async function verifyTurnstileOnEdge(
     }
     const result = await resp.json().catch(() => ({}));
     const host = typeof result?.hostname === "string" ? result.hostname.trim().toLowerCase() : "";
-    if (!result?.success || result?.action !== expectedAction || !expectedHostnames.has(host)) {
+    const isTestingMeta = result?.metadata?.result_with_testing_key === true;
+
+    if (!result?.success) {
       return { ok: false, error: "Security verification rejected. Please retry." };
     }
+    if (!isLocalEdgeDev && isTestingMeta) {
+      return { ok: false, error: "Testing security keys are prohibited in Staging and Production." };
+    }
+    if (isLocalEdgeDev && usingTestSecret) {
+      const allowedHost = host === "example.com" || expectedHostnames.has(host);
+      const actionOk = !result?.action || result.action === expectedAction;
+      if (!allowedHost || !actionOk) {
+        return { ok: false, error: "Security verification rejected. Please retry." };
+      }
+    } else if (result?.action !== expectedAction || !expectedHostnames.has(host)) {
+      return { ok: false, error: "Security verification rejected. Please retry." };
+    }
+
     edgeUsedTurnstileTokens.set(token, now + 10 * 60 * 1000);
     return { ok: true };
   } catch {

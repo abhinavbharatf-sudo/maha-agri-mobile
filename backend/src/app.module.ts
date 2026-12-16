@@ -40,11 +40,19 @@ import { ScaleModule } from './modules/scale/scale.module';
 import { SecurityAssuranceModule } from './modules/security/security.module';
 import { EnterpriseIntegrationModule } from './modules/integration/enterprise-integration.module';
 
+const appEnv = (process.env.APP_ENV || '').trim().toLowerCase();
+const nodeEnv = (process.env.NODE_ENV || '').trim().toLowerCase();
+const isLocalDevOrTest =
+  nodeEnv !== 'production' &&
+  appEnv !== 'production' &&
+  appEnv !== 'staging' &&
+  (nodeEnv === 'development' || nodeEnv === 'test');
+
 @Module({
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
-      envFilePath: ['.env', '../.env'],
+      envFilePath: isLocalDevOrTest ? ['.env.development', '.env', '../.env'] : ['.env', '../.env'],
     }),
     IdentityModule,
     MasterDataModule,

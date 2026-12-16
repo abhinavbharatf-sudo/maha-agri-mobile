@@ -1,18 +1,35 @@
-import { CanActivate, ExecutionContext, ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import {
+  CanActivate,
+  ExecutionContext,
+  ForbiddenException,
+  Injectable,
+  Logger,
+  OnModuleInit,
+} from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { TURNSTILE_ACTION_KEY } from './auth-decorators';
+import {
+  assertBackendTurnstileDeploymentSafety,
+  isDummyTurnstileToken,
+  isTurnstileTestSecret,
+  resolveBackendTurnstileEnvironment,
+} from './turnstile-config';
 
 interface ReplayEntry {
   expiresAt: number;
 }
 
 @Injectable()
-export class TurnstileGuard implements CanActivate {
+export class TurnstileGuard implements CanActivate, OnModuleInit {
   private readonly logger = new Logger(TurnstileGuard.name);
   private readonly usedTokens = new Map<string, ReplayEntry>();
   private static readonly TOKEN_REPLAY_TTL_MS = 10 * 60 * 1000;
 
   constructor(private readonly reflector: Reflector) {}
+
+  onModuleInit(): void {
+    assertBackendTurnstileDeploymentSafety(process.env);
+  }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const expectedAction = this.reflector.getAllAndOverride<string>(TURNSTILE_ACTION_KEY, [
@@ -21,11 +38,13 @@ export class TurnstileGuard implements CanActivate {
     ]);
     if (!expectedAction) return true;
 
+    const mode = resolveBackendTurnstileEnvironment(process.env);
     const secret = (process.env.TURNSTILE_SECRET_KEY || process.env.TURNSTILE_SECRET || '').trim();
     const explicitlyRequired = process.env.TURNSTILE_REQUIRED === 'true';
-    const isProduction = process.env.NODE_ENV === 'production';
 
-    if (!secret && !explicitlyRequired && !isProduction) {
+    // Only allow omitting secret in explicit local development when TURNSTILE_REQUIRED is not set;
+    // staging, production, and ambiguous environments always fail closed.
+    if (!secret && !explicitlyRequired && mode === 'development') {
       return true;
     }
 
@@ -58,7 +77,11 @@ export class TurnstileGuard implements CanActivate {
     clientIp: string,
     secretOverride?: string,
   ): Promise<void> {
-    const secret = secretOverride ?? (process.env.TURNSTILE_SECRET_KEY || process.env.TURNSTILE_SECRET || '').trim();
+    const mode = resolveBackendTurnstileEnvironment(process.env);
+    const secret = (
+      secretOverride ??
+      (process.env.TURNSTILE_SECRET_KEY || process.env.TURNSTILE_SECRET || '')
+    ).trim();
     const expectedHostnames = new Set(
       (process.env.TURNSTILE_HOSTNAMES || '')
         .split(',')
@@ -68,6 +91,11 @@ export class TurnstileGuard implements CanActivate {
 
     if (!secret || !token || token.length > 2048 || expectedHostnames.size === 0) {
       throw new ForbiddenException('Bot protection verification failed.');
+    }
+
+    const usingTestSecret = isTurnstileTestSecret(secret);
+    if (mode !== 'development' && (usingTestSecret || isDummyTurnstileToken(token))) {
+      throw new ForbiddenException('Dummy Turnstile credentials are not permitted outside local development.');
     }
 
     const now = Date.now();
@@ -102,11 +130,24 @@ export class TurnstileGuard implements CanActivate {
     }
 
     const resultHost = typeof result?.hostname === 'string' ? result.hostname.trim().toLowerCase() : '';
-    if (
-      !result?.success ||
-      result?.action !== expectedAction ||
-      !expectedHostnames.has(resultHost)
-    ) {
+    const isTestingMetadata = result?.metadata?.result_with_testing_key === true;
+
+    if (!result?.success) {
+      throw new ForbiddenException('Bot protection verification rejected.');
+    }
+
+    if (mode !== 'development' && isTestingMetadata) {
+      throw new ForbiddenException('Cloudflare testing-key responses are rejected in Staging and Production.');
+    }
+
+    if (mode === 'development' && usingTestSecret) {
+      // Cloudflare's official test secret returns hostname="example.com", omits action, and sets metadata.result_with_testing_key=true
+      const allowedTestHost = resultHost === 'example.com' || expectedHostnames.has(resultHost);
+      const actionOk = !result?.action || result.action === expectedAction;
+      if (!allowedTestHost || !actionOk) {
+        throw new ForbiddenException('Bot protection verification rejected.');
+      }
+    } else if (result?.action !== expectedAction || !expectedHostnames.has(resultHost)) {
       throw new ForbiddenException('Bot protection verification rejected.');
     }
 

@@ -256,8 +256,6 @@ export default function JobDetailContent({
       )
     : DEFAULT_FAQ_ITEMS;
 
-  const hasProjectPdf = job.project_pdf_enabled !== false && Boolean(job.project_pdf_url?.trim());
-  const hasProjectVideo = job.project_video_enabled !== false && Boolean(job.project_video_url?.trim());
   const hasJdPdf = job.jd_pdf_enabled !== false && Boolean(job.jd_pdf_url?.trim());
   const experienceDetails = ((job.experience_details || job.vacancy_allocations?.experience_details || '') as string).trim();
 

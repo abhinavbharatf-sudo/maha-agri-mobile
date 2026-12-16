@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { resolveRuntimeSitekey } from '../../lib/security/turnstileConfig';
 
 declare global {
   interface Window {
@@ -13,7 +14,17 @@ declare global {
 const TURNSTILE_SCRIPT_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
 
 export function getTurnstileSiteKey(): string {
-  return (import.meta.env.VITE_TURNSTILE_SITE_KEY || '').trim();
+  const envObj = (typeof import.meta !== 'undefined' && import.meta.env) ? import.meta.env : ({} as Record<string, any>);
+  const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  return resolveRuntimeSitekey({
+    rawSitekey: envObj.VITE_TURNSTILE_SITE_KEY || '',
+    mode: envObj.MODE,
+    appEnv: envObj.VITE_APP_ENV,
+    viteDev: envObj.DEV === true,
+    viteProd: envObj.PROD === true,
+    supabaseUrl: envObj.VITE_SUPABASE_URL || '',
+    hostname,
+  });
 }
 
 export function isTurnstileConfigured(): boolean {

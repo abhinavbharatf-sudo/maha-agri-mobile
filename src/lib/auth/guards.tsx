@@ -13,7 +13,7 @@
 import { type ReactNode, useEffect } from 'react';
 import { useLocation, useNavigate, Navigate } from 'react-router-dom';
 import { useAuth } from './AuthContext';
-import { hasPermission, hasRoleAtLeast, hasRole, type PermissionKey } from './rbac';
+import { hasPermission, type PermissionKey } from './rbac';
 import type { RoleKey } from '../types/database';
 import { ShieldAlert, LogIn, ArrowLeft } from 'lucide-react';
 

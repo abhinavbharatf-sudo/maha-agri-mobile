@@ -7,6 +7,7 @@ import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module';
 import { AllExceptionsFilter } from './common/all-exceptions.filter';
+import { assertBackendTurnstileDeploymentSafety } from './common/turnstile-config';
 import {
   createRateLimitMiddleware,
   isOriginAllowed,
@@ -14,6 +15,7 @@ import {
 } from './common/http-security';
 
 async function bootstrap() {
+  assertBackendTurnstileDeploymentSafety(process.env);
   const app = await NestFactory.create(AppModule, { rawBody: true });
   const expressApp = app.getHttpAdapter().getInstance();
   expressApp.disable('x-powered-by');
