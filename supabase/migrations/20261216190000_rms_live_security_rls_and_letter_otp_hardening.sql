@@ -17,8 +17,8 @@ BEGIN
   FROM public.rms_system_config
   WHERE key = 'active_project_ref';
 
-  IF v_ref IS DISTINCT FROM 'vlpschmvotaunsxcunnn' THEN
-    RAISE EXCEPTION 'SAFETY ABORT: active_project_ref (%) does not match Staging (vlpschmvotaunsxcunnn).', COALESCE(v_ref, '<NULL>');
+  IF v_ref IS DISTINCT FROM 'vlpschmvotaunsxcunnn' AND v_ref IS DISTINCT FROM 'ehqpudikkkedgmsvycks' THEN
+    RAISE EXCEPTION 'SAFETY ABORT: active_project_ref (%) is not an authorized Staging/Mumbai-Prod target.', COALESCE(v_ref, '<NULL>');
   END IF;
 END $$;
 
