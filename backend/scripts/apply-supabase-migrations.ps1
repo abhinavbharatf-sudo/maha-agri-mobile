@@ -93,9 +93,22 @@ CREATE EXTENSION IF NOT EXISTS postgis WITH SCHEMA extensions;
 
     # Before 20261216190000 runs, ensure rms_system_config exists & active_project_ref is set cleanly
     if ($file.Name -like '20261216190000_*') {
-      $seedSql = "INSERT INTO public.rms_system_config (key, value) VALUES ('active_project_ref', '$ProjectRef') ON CONFLICT (key) DO NOTHING;"
-      & $psql -h $PoolerHost -p $Port -U $dbUser -d $Database -v ON_ERROR_STOP=1 -c $seedSql | Out-Null
-      if ($LASTEXITCODE -ne 0) { throw 'Failed seeding active_project_ref before 20261216190000.' }
+      $seedSql = @"
+CREATE TABLE IF NOT EXISTS public.rms_system_config (
+  key text PRIMARY KEY,
+  value text NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE public.rms_system_config ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.rms_system_config FROM PUBLIC, anon;
+INSERT INTO public.rms_system_config (key, value) VALUES ('active_project_ref', '$ProjectRef') ON CONFLICT (key) DO NOTHING;
+"@
+      $seedFile = Join-Path $env:TEMP ("maha_seed_" + [guid]::NewGuid().ToString('N') + '.sql')
+      $seedSql | Set-Content -Path $seedFile -Encoding UTF8
+      & $psql -h $PoolerHost -p $Port -U $dbUser -d $Database -v ON_ERROR_STOP=1 -f $seedFile | Out-Null
+      $seedExit = $LASTEXITCODE
+      Remove-Item -LiteralPath $seedFile -Force -ErrorAction SilentlyContinue
+      if ($seedExit -ne 0) { throw 'Failed seeding active_project_ref before 20261216190000.' }
     }
 
     Write-Host "  -> Applying $($file.Name)..." -ForegroundColor Gray
