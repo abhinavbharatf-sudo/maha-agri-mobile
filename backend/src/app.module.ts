@@ -39,6 +39,8 @@ import { OpsExcellenceModule } from './modules/ops/ops.module';
 import { ScaleModule } from './modules/scale/scale.module';
 import { SecurityAssuranceModule } from './modules/security/security.module';
 import { EnterpriseIntegrationModule } from './modules/integration/enterprise-integration.module';
+import { StorageModule } from './modules/storage/storage.module';
+import { BackupModule } from './modules/backup/backup.module';
 
 const appEnv = (process.env.APP_ENV || '').trim().toLowerCase();
 const nodeEnv = (process.env.NODE_ENV || '').trim().toLowerCase();
@@ -83,6 +85,8 @@ const isLocalDevOrTest =
     ScaleModule,
     SecurityAssuranceModule,
     EnterpriseIntegrationModule,
+    StorageModule,
+    BackupModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: GlobalJwtAuthGuard },

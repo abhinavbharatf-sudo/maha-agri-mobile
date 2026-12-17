@@ -5,13 +5,12 @@
 
 import { Module } from '@nestjs/common';
 import { WhatsAppOtpAdapter } from './adapters/otp/whatsapp-otp.adapter';
-import { SmsOtpAdapter } from './adapters/otp/sms-otp.adapter';
 import { OtpVerificationService } from './services/otp-verification.service';
 import { OtpIntegrationController } from './controllers/otp-integration.controller';
 
 @Module({
   controllers: [OtpIntegrationController],
-  providers: [WhatsAppOtpAdapter, SmsOtpAdapter, OtpVerificationService],
+  providers: [WhatsAppOtpAdapter, OtpVerificationService],
   exports: [OtpVerificationService],
 })
 export class OtpIntegrationModule {}

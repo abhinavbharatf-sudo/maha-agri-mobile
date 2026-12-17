@@ -16,34 +16,37 @@ export interface UploadOptions {
   file: File;
   entityType?: string;
   entityId?: string;
+  expiresInSeconds?: number;
 }
 
 export interface UploadResult {
   metadata: FileMetadata | null;
-  publicUrl: string | null;
+  signedUrl: string | null;
   error: string | null;
 }
 
 export async function uploadFile(opts: UploadOptions): Promise<UploadResult> {
-  const { bucket, path, file, entityType, entityId } = opts;
+  const { bucket, path, file, entityType, entityId, expiresInSeconds = 3600 } = opts;
 
   if (!path || path.includes('..') || path.startsWith('/') || path.includes('\\')) {
-    return { metadata: null, publicUrl: null, error: 'Invalid upload storage path.' };
+    return { metadata: null, signedUrl: null, error: 'Invalid upload storage path.' };
   }
 
   const validation = validateDocumentUpload(file);
   if (!validation.valid) {
-    return { metadata: null, publicUrl: null, error: validation.error || 'Invalid file upload.' };
+    return { metadata: null, signedUrl: null, error: validation.error || 'Invalid file upload.' };
   }
 
   const { error: upErr } = await supabase.storage
     .from(bucket)
     .upload(path, file, { upsert: true, contentType: file.type });
 
-  if (upErr) return { metadata: null, publicUrl: null, error: upErr.message };
+  if (upErr) return { metadata: null, signedUrl: null, error: upErr.message };
 
-  const { data: urlData } = supabase.storage.from(bucket).getPublicUrl(path);
-  const publicUrl = urlData?.publicUrl ?? null;
+  const ttl = Math.min(3600, Math.max(60, Math.floor(expiresInSeconds)));
+  const { data: urlData, error: signErr } = await supabase.storage.from(bucket).createSignedUrl(path, ttl);
+  if (signErr) return { metadata: null, signedUrl: null, error: signErr.message };
+  const signedUrl = urlData?.signedUrl ?? null;
 
   const { data: meta, error: metaErr } = await supabaseUntyped
     .from('file_metadata')
@@ -59,9 +62,9 @@ export async function uploadFile(opts: UploadOptions): Promise<UploadResult> {
     .select()
     .single();
 
-  if (metaErr) return { metadata: null, publicUrl, error: metaErr.message };
+  if (metaErr) return { metadata: null, signedUrl, error: metaErr.message };
 
-  return { metadata: meta as FileMetadata, publicUrl, error: null };
+  return { metadata: meta as FileMetadata, signedUrl, error: null };
 }
 
 export async function deleteFile(metadataId: string, bucket: string, path: string): Promise<{ error: string | null }> {
@@ -72,7 +75,16 @@ export async function deleteFile(metadataId: string, bucket: string, path: strin
   return { error: dbErr?.message ?? null };
 }
 
-export function getFilePublicUrl(bucket: string, path: string): string {
-  const { data } = supabase.storage.from(bucket).getPublicUrl(path);
-  return data?.publicUrl ?? '';
+export async function getSignedFileUrl(
+  bucket: string,
+  path: string,
+  expiresInSeconds = 3600,
+): Promise<string | null> {
+  if (!path || path.includes('..') || path.startsWith('/') || path.includes('\\')) {
+    return null;
+  }
+  const ttl = Math.min(3600, Math.max(60, Math.floor(expiresInSeconds)));
+  const { data, error } = await supabase.storage.from(bucket).createSignedUrl(path, ttl);
+  if (error) return null;
+  return data?.signedUrl ?? null;
 }
