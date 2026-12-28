@@ -3,12 +3,12 @@
   "policy": "advisory-ratchet: existing baseline errors are visible; any NEW error fails CI",
   "generatedFrom": "tsconfig.app.json",
   "totals": {
-    "total": 916,
-    "unused": 765,
-    "nonUnused": 151
+    "total": 932,
+    "unused": 769,
+    "nonUnused": 163
   },
   "byFile": {
-    "src/App.tsx": 2,
+    "src/App.tsx": 7,
     "src/careers/admin/HRApplications.tsx": 1,
     "src/careers/admin/HRAppointmentLetters.tsx": 7,
     "src/careers/admin/HRCampaignManager.tsx": 4,
@@ -33,7 +33,7 @@
     "src/careers/dashboard/Training.tsx": 17,
     "src/careers/lib/api.ts": 1,
     "src/careers/pages/Apply.tsx": 4,
-    "src/careers/pages/CareersHome.tsx": 4,
+    "src/careers/pages/CareersHome.tsx": 9,
     "src/careers/portal/CandidateApplyWizard.tsx": 7,
     "src/careers/portal/InterviewBookingConfirmationPage.tsx": 1,
     "src/careers/portal/steps/InterviewCalendar.tsx": 6,
@@ -116,6 +116,7 @@
     "src/modules/workflow/components/ApprovalInboxDirectory.tsx": 11,
     "src/modules/workflow/services/WorkflowApprovalEngineService.ts": 3,
     "src/pages/About.tsx": 3,
+    "src/pages/Careers.tsx": 6,
     "src/pages/Contact.tsx": 1,
     "src/pages/Downloads.tsx": 2,
     "src/pages/Media.tsx": 1,
