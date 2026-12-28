@@ -8,7 +8,7 @@ on:
         description: 'Node.js runtime version'
         required: false
         type: string
-        default: '20'
+        default: '22'
       app_env:
         description: 'Build target label (staging or production)'
         required: false
