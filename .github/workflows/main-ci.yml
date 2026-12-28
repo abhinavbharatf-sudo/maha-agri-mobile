@@ -3,9 +3,9 @@ name: Main Website CI (Build & Verify) (v2)
 
 on:
   pull_request:
-    branches: [ main ]
+    branches: [ master, main ]
   push:
-    branches: [ main ]
+    branches: [ master, main ]
   workflow_dispatch:
 
 permissions:
