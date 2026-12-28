@@ -4,11 +4,11 @@ import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 test('MAHA-AGRI RMS – Interview Booking Confirmation Page & Workflow Suite', async (t) => {
-  const confirmationPagePath = resolve(process.cwd(), 'project/src/careers/portal/InterviewBookingConfirmationPage.tsx');
-  const routesPath = resolve(process.cwd(), 'project/src/careers/routes.tsx');
-  const step4Path = resolve(process.cwd(), 'project/src/careers/portal/steps/Step4Confirmation.tsx');
-  const schedulePath = resolve(process.cwd(), 'project/src/careers/dashboard/InterviewSchedule.tsx');
-  const apiPath = resolve(process.cwd(), 'project/src/careers/lib/api.ts');
+  const confirmationPagePath = resolve(process.cwd(), 'src/careers/portal/InterviewBookingConfirmationPage.tsx');
+  const routesPath = resolve(process.cwd(), 'src/careers/routes.tsx');
+  const step4Path = resolve(process.cwd(), 'src/careers/portal/steps/Step4Confirmation.tsx');
+  const schedulePath = resolve(process.cwd(), 'src/careers/dashboard/InterviewSchedule.tsx');
+  const apiPath = resolve(process.cwd(), 'src/careers/lib/api.ts');
 
   assert.ok(existsSync(confirmationPagePath), 'InterviewBookingConfirmationPage.tsx must exist');
   const confirmationSource = readFileSync(confirmationPagePath, 'utf8');

@@ -4,22 +4,22 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 test('Final Portal UI/UX Refinements — Architectural & Behavioral Verification', async (t) => {
-  const wizardPath = resolve(process.cwd(), 'project/src/careers/portal/CandidateApplyWizard.tsx');
+  const wizardPath = resolve(process.cwd(), 'src/careers/portal/CandidateApplyWizard.tsx');
   const wizardContent = readFileSync(wizardPath, 'utf8');
 
-  const step1Path = resolve(process.cwd(), 'project/src/careers/portal/steps/Step1CreateProfile.tsx');
+  const step1Path = resolve(process.cwd(), 'src/careers/portal/steps/Step1CreateProfile.tsx');
   const step1Content = readFileSync(step1Path, 'utf8');
 
-  const step2Path = resolve(process.cwd(), 'project/src/careers/portal/steps/Step2MasterProfile.tsx');
+  const step2Path = resolve(process.cwd(), 'src/careers/portal/steps/Step2MasterProfile.tsx');
   const step2Content = readFileSync(step2Path, 'utf8');
 
-  const step2JobPath = resolve(process.cwd(), 'project/src/careers/portal/steps/Step2JobSpecific.tsx');
+  const step2JobPath = resolve(process.cwd(), 'src/careers/portal/steps/Step2JobSpecific.tsx');
   const step2JobContent = readFileSync(step2JobPath, 'utf8');
 
-  const step3ReviewPath = resolve(process.cwd(), 'project/src/careers/portal/steps/Step3ReviewSubmit.tsx');
+  const step3ReviewPath = resolve(process.cwd(), 'src/careers/portal/steps/Step3ReviewSubmit.tsx');
   const step3ReviewContent = readFileSync(step3ReviewPath, 'utf8');
 
-  const apiPath = resolve(process.cwd(), 'project/src/careers/lib/api.ts');
+  const apiPath = resolve(process.cwd(), 'src/careers/lib/api.ts');
   const apiContent = readFileSync(apiPath, 'utf8');
 
   // Test 1: Candidate name appears correctly after profile save and page refresh

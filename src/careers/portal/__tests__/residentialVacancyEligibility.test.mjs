@@ -343,7 +343,7 @@ describe('Candidate Residential Location & Job-Specific Vacancy Eligibility', ()
   });
 
   it('9. Section 3 cards display only District and Taluka in Location details without address-line text', () => {
-    const step2Path = resolve(process.cwd(), 'project/src/careers/portal/steps/Step2JobSpecific.tsx');
+    const step2Path = resolve(process.cwd(), 'src/careers/portal/steps/Step2JobSpecific.tsx');
     const step2Content = readFileSync(step2Path, 'utf8');
 
     // Section 3 must still exist with its heading and components
@@ -361,7 +361,7 @@ describe('Candidate Residential Location & Job-Specific Vacancy Eligibility', ()
     assert.doesNotMatch(step2Content, /permanentAddress\.line1 && <p/);
 
     // Review & Submit (Step3ReviewSubmit.tsx) must retain full address-line details
-    const step3Path = resolve(process.cwd(), 'project/src/careers/portal/steps/Step3ReviewSubmit.tsx');
+    const step3Path = resolve(process.cwd(), 'src/careers/portal/steps/Step3ReviewSubmit.tsx');
     const step3Content = readFileSync(step3Path, 'utf8');
     assert.match(step3Content, /masterProfile\.currentAddressLine1/);
     assert.match(step3Content, /masterProfile\.permanentAddressLine1/);

@@ -4,22 +4,22 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 test('Final Submission Workflow — Verification of Persistence, Locking & Integrity', async (t) => {
-  const step3ReviewPath = resolve(process.cwd(), 'project/src/careers/portal/steps/Step3ReviewSubmit.tsx');
+  const step3ReviewPath = resolve(process.cwd(), 'src/careers/portal/steps/Step3ReviewSubmit.tsx');
   const step3ReviewContent = readFileSync(step3ReviewPath, 'utf8');
 
-  const wizardPath = resolve(process.cwd(), 'project/src/careers/portal/CandidateApplyWizard.tsx');
+  const wizardPath = resolve(process.cwd(), 'src/careers/portal/CandidateApplyWizard.tsx');
   const wizardContent = readFileSync(wizardPath, 'utf8');
 
-  const portalApiPath = resolve(process.cwd(), 'project/src/careers/portal/api.ts');
+  const portalApiPath = resolve(process.cwd(), 'src/careers/portal/api.ts');
   const portalApiContent = readFileSync(portalApiPath, 'utf8');
 
-  const libApiPath = resolve(process.cwd(), 'project/src/careers/lib/api.ts');
+  const libApiPath = resolve(process.cwd(), 'src/careers/lib/api.ts');
   const libApiContent = readFileSync(libApiPath, 'utf8');
 
-  const rpcMigrationPath = resolve(process.cwd(), 'project/supabase/migrations/20261028160000_rms_atomic_candidate_portal_submission.sql');
+  const rpcMigrationPath = resolve(process.cwd(), 'supabase/migrations/20261028160000_rms_atomic_candidate_portal_submission.sql');
   const rpcMigrationContent = readFileSync(rpcMigrationPath, 'utf8');
 
-  const uniqueIndexMigrationPath = resolve(process.cwd(), 'project/supabase/migrations/20261025000000_allow_reapply_on_trashed_application.sql');
+  const uniqueIndexMigrationPath = resolve(process.cwd(), 'supabase/migrations/20261025000000_allow_reapply_on_trashed_application.sql');
   const uniqueIndexMigrationContent = readFileSync(uniqueIndexMigrationPath, 'utf8');
 
   // Verification 1: Both statutory declaration and final acknowledgement are captured with timestamps and texts

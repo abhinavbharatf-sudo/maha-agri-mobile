@@ -73,25 +73,25 @@ function getLocationVacancyStatus(district, taluka, job) {
 }
 
 describe('Multiple Preferred Posting Locations — Verification & Safety Suite', () => {
-  const step2Path = resolve('project/src/careers/portal/steps/Step2JobSpecific.tsx');
+  const step2Path = resolve('src/careers/portal/steps/Step2JobSpecific.tsx');
   const step2Source = readFileSync(step2Path, 'utf8');
 
-  const step3Path = resolve('project/src/careers/portal/steps/Step3ReviewSubmit.tsx');
+  const step3Path = resolve('src/careers/portal/steps/Step3ReviewSubmit.tsx');
   const step3Source = readFileSync(step3Path, 'utf8');
 
-  const typesPath = resolve('project/src/careers/lib/types.ts');
+  const typesPath = resolve('src/careers/lib/types.ts');
   const typesSource = readFileSync(typesPath, 'utf8');
 
-  const portalTypesPath = resolve('project/src/careers/portal/types.ts');
+  const portalTypesPath = resolve('src/careers/portal/types.ts');
   const portalTypesSource = readFileSync(portalTypesPath, 'utf8');
 
-  const managerPath = resolve('project/src/careers/admin/components/HRLocationAndVacancyManager.tsx');
+  const managerPath = resolve('src/careers/admin/components/HRLocationAndVacancyManager.tsx');
   const managerSource = readFileSync(managerPath, 'utf8');
 
-  const apiPath = resolve('project/src/careers/portal/api.ts');
+  const apiPath = resolve('src/careers/portal/api.ts');
   const apiSource = readFileSync(apiPath, 'utf8');
 
-  const hrProfilePath = resolve('project/src/careers/admin/HRCandidateProfile.tsx');
+  const hrProfilePath = resolve('src/careers/admin/HRCandidateProfile.tsx');
   const hrProfileSource = readFileSync(hrProfilePath, 'utf8');
 
   const expectedMobilityConsentText = "I understand that I have selected preferred posting locations outside my current and/or permanent residential district. I am willing to work in the selected districts, subject to vacancy availability, recruitment requirements and the organisation's final posting decision. My preferences do not guarantee posting in any specific district or taluka.";
@@ -253,10 +253,10 @@ describe('Multiple Preferred Posting Locations — Verification & Safety Suite',
   });
 
   test('17. Schema Protection: multiple_locations_config is encapsulated in vacancy_allocations and excluded from bare table columns', () => {
-    const libApiPath = resolve('project/src/careers/lib/api.ts');
+    const libApiPath = resolve('src/careers/lib/api.ts');
     const libApiSource = readFileSync(libApiPath, 'utf8');
 
-    const editorPath = resolve('project/src/careers/admin/HRJobPostingEditor.tsx');
+    const editorPath = resolve('src/careers/admin/HRJobPostingEditor.tsx');
     const editorSource = readFileSync(editorPath, 'utf8');
 
     // In upsertJob, multiple_locations_config is destructured out of top-level rest

@@ -5,7 +5,7 @@ import path from 'node:path';
 
 describe('MAHA-AGRI RMS — Interview Attendance vs Session Completion Status Suite', () => {
   const root = process.cwd();
-  const dashboardPath = path.resolve(root, 'project/src/careers/admin/HRInterviewerDashboard.tsx');
+  const dashboardPath = path.resolve(root, 'src/careers/admin/HRInterviewerDashboard.tsx');
   const sourceCode = fs.readFileSync(dashboardPath, 'utf8');
 
   // Pure logic replica of status derivation function in HRInterviewerDashboard

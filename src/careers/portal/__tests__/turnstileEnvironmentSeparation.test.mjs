@@ -22,10 +22,19 @@ const viteConfigSrc = fs.readFileSync(path.join(ROOT, 'vite.config.ts'), 'utf8')
 const widgetSrc = fs.readFileSync(path.join(ROOT, 'src', 'components', 'security', 'TurnstileWidget.tsx'), 'utf8');
 const otpModalSrc = fs.readFileSync(path.join(ROOT, 'src', 'careers', 'components', 'OTPLoginModal.tsx'), 'utf8');
 
-test('1. Local development env files configure official Cloudflare test keys and are gitignored', () => {
-  const devLocal = parseEnv(path.join(ROOT, '.env.development.local'));
-  const beDev = parseEnv(path.join(ROOT, 'backend', '.env.development'));
-  const supaLocal = parseEnv(path.join(ROOT, 'supabase', '.env.local'));
+test('1. Local development env files configure official Cloudflare test keys and are gitignored', (t) => {
+  const devFiles = [
+    path.join(ROOT, '.env.development.local'),
+    path.join(ROOT, 'backend', '.env.development'),
+    path.join(ROOT, 'supabase', '.env.local'),
+  ];
+  if (!devFiles.every((fp) => fs.existsSync(fp))) {
+    t.skip('Gitignored local dev .env files are absent in clean clone / CI runner');
+    return;
+  }
+  const devLocal = parseEnv(devFiles[0]);
+  const beDev = parseEnv(devFiles[1]);
+  const supaLocal = parseEnv(devFiles[2]);
 
   assert.equal(devLocal.VITE_APP_ENV, 'development');
   assert.equal(devLocal.VITE_TURNSTILE_SITE_KEY, '1x00000000000000000000AA');
@@ -49,9 +58,17 @@ test('1. Local development env files configure official Cloudflare test keys and
   assert.match(ignored, /supabase\/\.env\.local/);
 });
 
-test('2. Staging local config keeps real Cloudflare sitekey and real Turnstile secret untouched', () => {
-  const stgEnv = parseEnv(path.join(ROOT, '.env.staging'));
-  const beStg = parseEnv(path.join(ROOT, 'backend', '.env'));
+test('2. Staging local config keeps real Cloudflare sitekey and real Turnstile secret untouched', (t) => {
+  const stgFiles = [
+    path.join(ROOT, '.env.staging'),
+    path.join(ROOT, 'backend', '.env'),
+  ];
+  if (!stgFiles.every((fp) => fs.existsSync(fp))) {
+    t.skip('Gitignored local staging .env files (real Turnstile secret) are absent in clean clone / CI runner');
+    return;
+  }
+  const stgEnv = parseEnv(stgFiles[0]);
+  const beStg = parseEnv(stgFiles[1]);
 
   assert.equal(stgEnv.VITE_APP_ENV, 'staging');
   assert.equal(stgEnv.VITE_TURNSTILE_SITE_KEY, '0x4AAAAAAGyqNKg68e198DDM');
@@ -77,12 +94,13 @@ test('3. Vite build guard and runtime TurnstileWidget reject test keys in Stagin
 test('4. Fail-closed Vite build rejects production build containing test sitekey or dummy OTP flag', () => {
   let threw = false;
   try {
+    const viteBin = path.join(ROOT, 'node_modules', '.bin', process.platform === 'win32' ? 'vite.cmd' : 'vite');
     execFileSync(
-      path.join(ROOT, 'node_modules', '.bin', 'vite.cmd'),
+      viteBin,
       ['build', '--mode', 'production', '--outDir', 'dist-guard-check'],
       {
         cwd: ROOT,
-        shell: true,
+        shell: process.platform === 'win32',
         env: {
           ...process.env,
           VITE_APP_ENV: 'production',

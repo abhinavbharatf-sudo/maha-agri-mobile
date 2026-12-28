@@ -7,7 +7,7 @@ describe('MAHA-AGRI RMS — Interview Management Data Integrity, Workflow & UI V
   const root = process.cwd();
 
   test('1. Priority 1: interviewSessionsApi avoids PGRST200 relationship error', () => {
-    const apiPath = path.resolve(root, 'project/src/careers/lib/interviewSessionsApi.ts');
+    const apiPath = path.resolve(root, 'src/careers/lib/interviewSessionsApi.ts');
     const code = fs.readFileSync(apiPath, 'utf8');
 
     // Must NOT query evaluation:rms_interview_evaluations(*) off rms_interview_bookings directly
@@ -31,7 +31,7 @@ describe('MAHA-AGRI RMS — Interview Management Data Integrity, Workflow & UI V
   });
 
   test('2. Priority 2: listInterviewers avoids missing FK hints and returns all interviewers', () => {
-    const apiPath = path.resolve(root, 'project/src/careers/lib/api.ts');
+    const apiPath = path.resolve(root, 'src/careers/lib/api.ts');
     const code = fs.readFileSync(apiPath, 'utf8');
 
     assert.strictEqual(
@@ -52,7 +52,7 @@ describe('MAHA-AGRI RMS — Interview Management Data Integrity, Workflow & UI V
   });
 
   test('3. Priority 3: Weekly Schedules & Leaves empty state and baseline transparency', () => {
-    const schedPath = path.resolve(root, 'project/src/careers/admin/components/HRWeeklySchedulesManager.tsx');
+    const schedPath = path.resolve(root, 'src/careers/admin/components/HRWeeklySchedulesManager.tsx');
     const code = fs.readFileSync(schedPath, 'utf8');
 
     // Must have explicit empty state when no interviewer selected
@@ -77,7 +77,7 @@ describe('MAHA-AGRI RMS — Interview Management Data Integrity, Workflow & UI V
   });
 
   test('4. Priority 4: Slots table sticky Actions and upcoming slots prioritized sorting', () => {
-    const slotsPath = path.resolve(root, 'project/src/careers/admin/HRInterviewSlots.tsx');
+    const slotsPath = path.resolve(root, 'src/careers/admin/HRInterviewSlots.tsx');
     const code = fs.readFileSync(slotsPath, 'utf8');
 
     // Sticky Actions column
@@ -98,7 +98,7 @@ describe('MAHA-AGRI RMS — Interview Management Data Integrity, Workflow & UI V
   });
 
   test('5. Priority 5: Interviewer Cockpit intelligent multi-case empty state & booking status', () => {
-    const cockpitPath = path.resolve(root, 'project/src/careers/admin/HRInterviewerDashboard.tsx');
+    const cockpitPath = path.resolve(root, 'src/careers/admin/HRInterviewerDashboard.tsx');
     const code = fs.readFileSync(cockpitPath, 'utf8');
 
     // Intelligent empty states

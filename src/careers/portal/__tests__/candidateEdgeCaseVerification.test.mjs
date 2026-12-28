@@ -108,7 +108,7 @@ describe('Candidate Dashboard — Strict Timestamp Semantics & Sorting Suite', (
   // Test 4: Source Code Contract Verification in CandidateDashboard.tsx
   test('4. CandidateDashboard.tsx source code complies with all 9 timestamp and sorting mandates', () => {
     const source = fs.readFileSync(
-      path.resolve(process.cwd(), 'project/src/careers/dashboard/CandidateDashboard.tsx'),
+      path.resolve(process.cwd(), 'src/careers/dashboard/CandidateDashboard.tsx'),
       'utf-8'
     );
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const projectRoot = path.resolve('project');
+const projectRoot = path.resolve('.');
 const editorPath = path.join(projectRoot, 'src', 'careers', 'admin', 'HRJobPostingEditor.tsx');
 const apiPath = path.join(projectRoot, 'src', 'careers', 'lib', 'api.ts');
 const typesPath = path.join(projectRoot, 'src', 'careers', 'lib', 'types.ts');

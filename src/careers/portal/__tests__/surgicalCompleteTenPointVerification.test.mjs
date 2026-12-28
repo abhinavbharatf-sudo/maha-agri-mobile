@@ -14,28 +14,28 @@ function isSyntheticCandidateName(name) {
 }
 
 test('10-Point Comprehensive Architectural & Behavioral Verification Suite', async (t) => {
-  const wizardPath = resolve('project/src/careers/portal/CandidateApplyWizard.tsx');
+  const wizardPath = resolve('src/careers/portal/CandidateApplyWizard.tsx');
   const wizardSource = readFileSync(wizardPath, 'utf8');
 
-  const step1Path = resolve('project/src/careers/portal/steps/Step1CreateProfile.tsx');
+  const step1Path = resolve('src/careers/portal/steps/Step1CreateProfile.tsx');
   const step1Source = readFileSync(step1Path, 'utf8');
 
-  const step2Path = resolve('project/src/careers/portal/steps/Step2JobSpecific.tsx');
+  const step2Path = resolve('src/careers/portal/steps/Step2JobSpecific.tsx');
   const step2Source = readFileSync(step2Path, 'utf8');
 
-  const hrManagerPath = resolve('project/src/careers/admin/components/HRLocationAndVacancyManager.tsx');
+  const hrManagerPath = resolve('src/careers/admin/components/HRLocationAndVacancyManager.tsx');
   const hrManagerSource = readFileSync(hrManagerPath, 'utf8');
 
-  const hrEditorPath = resolve('project/src/careers/admin/HRJobPostingEditor.tsx');
+  const hrEditorPath = resolve('src/careers/admin/HRJobPostingEditor.tsx');
   const hrEditorSource = readFileSync(hrEditorPath, 'utf8');
 
-  const libApiPath = resolve('project/src/careers/lib/api.ts');
+  const libApiPath = resolve('src/careers/lib/api.ts');
   const libApiSource = readFileSync(libApiPath, 'utf8');
 
-  const portalApiPath = resolve('project/src/careers/portal/api.ts');
+  const portalApiPath = resolve('src/careers/portal/api.ts');
   const portalApiSource = readFileSync(portalApiPath, 'utf8');
 
-  const geoPath = resolve('project/src/data/maharashtraGeography.ts');
+  const geoPath = resolve('src/data/maharashtraGeography.ts');
   const geoSource = readFileSync(geoPath, 'utf8');
 
   // Point 1: HR Setting Persistence

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 describe('MAHA-AGRI RMS — Interview Operations Overview UI/UX Refinement Suite', () => {
-  const filePath = path.resolve(process.cwd(), 'project/src/careers/admin/HRInterviewSlots.tsx');
+  const filePath = path.resolve(process.cwd(), 'src/careers/admin/HRInterviewSlots.tsx');
   const sourceCode = fs.readFileSync(filePath, 'utf8');
 
   test('1. Snapshot Duplication Removal — Entire 6-card snapshot section is removed', () => {

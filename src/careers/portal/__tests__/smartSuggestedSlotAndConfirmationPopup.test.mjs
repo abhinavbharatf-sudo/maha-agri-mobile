@@ -4,8 +4,8 @@ import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 test('MAHA-AGRI RMS – Smart Suggested Slot & Confirmation Popup Suite', async (t) => {
-  const step4Path = resolve(process.cwd(), 'project/src/careers/portal/steps/Step4Confirmation.tsx');
-  const apiPath = resolve(process.cwd(), 'project/src/careers/lib/api.ts');
+  const step4Path = resolve(process.cwd(), 'src/careers/portal/steps/Step4Confirmation.tsx');
+  const apiPath = resolve(process.cwd(), 'src/careers/lib/api.ts');
 
   assert.ok(existsSync(step4Path), 'Step4Confirmation.tsx must exist');
   assert.ok(existsSync(apiPath), 'api.ts must exist');

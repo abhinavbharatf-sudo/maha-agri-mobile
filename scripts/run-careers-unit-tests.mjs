@@ -16,7 +16,7 @@ if (testFiles.length === 0) {
   process.exitCode = 1;
 } else {
   const result = spawnSync(process.execPath, ['--test', ...testFiles], {
-    cwd: path.resolve(projectRoot, '..'),
+    cwd: projectRoot,
     stdio: 'inherit',
   });
 

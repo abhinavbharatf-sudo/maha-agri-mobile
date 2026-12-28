@@ -1,0 +1,72 @@
+﻿# v2 DRAFT â€” DRY-RUN ONLY. Does NOT modify HostingRaja or deploy production.
+# P2-02 fixed: removed unused artifact_run_id input.
+# P2-03 fixed: bounded curl timeouts + explicit HTTP 200 assertion on every route.
+name: Careers Portal Deploy Dry-Run (careers.abfindiagov.org) (v2)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prod-careers
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/reusable-build.yml
+    with:
+      app_env: production
+      artifact_name: abf-careers-dryrun-${{ github.sha }}
+    secrets:
+      VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL }}
+      VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+      VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+      VITE_TURNSTILE_SITE_KEY: ${{ secrets.VITE_TURNSTILE_SITE_KEY }}
+
+  dryrun-deploy-careers:
+    name: Simulate Careers Deployment (NO REMOTE WRITES)
+    needs: build
+    runs-on: ubuntu-latest
+    environment: production-careers
+    timeout-minutes: 10
+    env:
+      TARGET_DOMAIN: https://careers.abfindiagov.org
+      TARGET_DOCROOT: /home/abhinavb/careers.abfindiagov.org
+      DRY_RUN: 'true'
+
+    steps:
+      - name: Checkout scripts
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2 (verified via git ls-remote)
+        with:
+          persist-credentials: false
+
+      - name: Download immutable build artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4 (verified via git ls-remote)
+        with:
+          name: ${{ needs.build.outputs.artifact_name }}
+          path: artifact
+
+      - name: Verify archive SHA-256 integrity
+        run: (cd artifact && sha256sum -c abf-release.tar.gz.sha256)
+
+      - name: Simulate backup & deploy plan (dry-run only)
+        run: |
+          set -euo pipefail
+          echo "[DRY-RUN] Target: ${TARGET_DOMAIN} -> ${TARGET_DOCROOT}"
+          echo "[DRY-RUN] Would create backup: /home/abhinavb/backups/careers-$(date -u +%Y%m%d-%H%M%S)-${GITHUB_SHA:0:12}.tar.gz"
+          echo "[DRY-RUN] Would preserve: .htaccess (incl. cPanel MultiPHP), php.ini, .user.ini, cgi-bin/, .well-known/"
+          tar -tzf artifact/abf-release.tar.gz
+
+      - name: Read-only live smoke check (GET only with strict HTTP 200 / 404 assertions)
+        run: |
+          set -euo pipefail
+          for path in "/" "/home" "/careers" "/login" "/district-partner"; do
+            code="$(curl -sS --connect-timeout 10 --max-time 15 --retry 2 --retry-delay 2 -o /dev/null -w "%{http_code}" "${TARGET_DOMAIN}${path}")"
+            echo "GET ${TARGET_DOMAIN}${path} -> HTTP ${code}"
+            test "$code" -eq 200 || { echo "::error::Expected HTTP 200 for ${path}, got ${code}"; exit 1; }
+          done
+          miss="$(curl -sS --connect-timeout 10 --max-time 15 --retry 2 --retry-delay 2 -o /dev/null -w "%{http_code}" "${TARGET_DOMAIN}/assets/does-not-exist.js")"
+          echo "GET ${TARGET_DOMAIN}/assets/does-not-exist.js -> HTTP ${miss} (expect 404)"
+          test "$miss" -eq 404 || { echo "::error::Expected HTTP 404 for missing asset, got ${miss}"; exit 1; }

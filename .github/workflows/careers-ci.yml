@@ -1,0 +1,28 @@
+﻿# v2 DRAFT â€” NOT ACTIVE. No deployment occurs in this workflow.
+name: Careers Portal CI (Build & Verify) (v2)
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: abf-careers-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-careers-artifact:
+    uses: ./.github/workflows/reusable-build.yml
+    with:
+      app_env: production
+      artifact_name: abf-careers-spa-${{ github.sha }}
+    secrets:
+      VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL }}
+      VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+      VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+      VITE_TURNSTILE_SITE_KEY: ${{ secrets.VITE_TURNSTILE_SITE_KEY }}
