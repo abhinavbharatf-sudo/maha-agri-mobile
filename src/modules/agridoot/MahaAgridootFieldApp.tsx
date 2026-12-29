@@ -52,6 +52,21 @@ type AccentColor = 'green' | 'blue' | 'gold';
 type FontSize = 'small' | 'medium' | 'large';
 
 export const MahaAgridootFieldApp: React.FC = () => {
+  const isDemoModeEnabled = import.meta.env.DEV === true &&
+    import.meta.env.VITE_ENABLE_AGRIDOOT_DEMO_MODE === 'true';
+
+  if (!isDemoModeEnabled) {
+    return (
+      <main role="status" className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-6">
+        <p>This demonstration app is available only in an explicitly enabled development environment.</p>
+      </main>
+    );
+  }
+
+  return <MahaAgridootFieldAppDemo />;
+};
+
+const MahaAgridootFieldAppDemo: React.FC = () => {
   const navigate = useNavigate();
 
   // THEME ENGINE SYSTEM

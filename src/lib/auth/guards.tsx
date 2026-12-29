@@ -13,7 +13,7 @@
 import { type ReactNode, useEffect } from 'react';
 import { useLocation, useNavigate, Navigate } from 'react-router-dom';
 import { useAuth } from './AuthContext';
-import { hasPermission, hasRoleAtLeast, hasRole, type PermissionKey } from './rbac';
+import { hasPermission, type PermissionKey } from './rbac';
 import type { RoleKey } from '../types/database';
 import { ShieldAlert, LogIn, ArrowLeft } from 'lucide-react';
 
@@ -37,12 +37,34 @@ export function RequireAuth({ children }: { children: ReactNode }) {
 }
 
 export function RequirePermission({
+  permission,
+  fallbackPath,
   children,
 }: {
   permission: PermissionKey;
   fallbackPath?: string;
   children: ReactNode;
 }) {
+  const { permissions, roleKey, loading, user } = useAuth();
+  const location = useLocation();
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center min-h-[60vh]">
+        <div className="animate-pulse text-emerald-700 font-bold text-xs">Verifying Permissions...</div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <Navigate to={fallbackPath || '/login'} state={{ from: location.pathname }} replace />;
+  }
+
+  const isSuperAdmin = roleKey === 'super_admin' || roleKey === 'ROOT_SUPER_ADMIN';
+  if (!isSuperAdmin && !hasPermission(permissions, permission)) {
+    return <Navigate to={fallbackPath || '/staff/dashboard'} replace />;
+  }
+
   return <>{children}</>;
 }
 

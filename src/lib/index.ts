@@ -23,7 +23,7 @@ export {
 } from './auth/rbac';
 
 export { useQuery, useMutation } from './api/hooks';
-export { uploadFile, deleteFile, getFilePublicUrl } from './storage/upload';
+export { uploadFile, deleteFile, getSignedFileUrl } from './storage/upload';
 export {
   createNotification,
   markNotificationRead,

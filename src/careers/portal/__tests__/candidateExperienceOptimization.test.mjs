@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const wizardPath = path.resolve('project/src/careers/portal/CandidateApplyWizard.tsx');
-const myAppsPath = path.resolve('project/src/careers/dashboard/MyApplications.tsx');
-const step1Path = path.resolve('project/src/careers/portal/steps/Step1CreateProfile.tsx');
-const portalApiPath = path.resolve('project/src/careers/portal/api.ts');
-const libApiPath = path.resolve('project/src/careers/lib/api.ts');
+const wizardPath = path.resolve('src/careers/portal/CandidateApplyWizard.tsx');
+const myAppsPath = path.resolve('src/careers/dashboard/MyApplications.tsx');
+const step1Path = path.resolve('src/careers/portal/steps/Step1CreateProfile.tsx');
+const portalApiPath = path.resolve('src/careers/portal/api.ts');
+const libApiPath = path.resolve('src/careers/lib/api.ts');
 
 const wizardSource = fs.readFileSync(wizardPath, 'utf8');
 const myAppsSource = fs.readFileSync(myAppsPath, 'utf8');

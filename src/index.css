@@ -110,4 +110,29 @@
     mask-image: linear-gradient(to bottom, black 0%, black 80%, transparent 100%);
     -webkit-mask-image: linear-gradient(to bottom, black 0%, black 80%, transparent 100%);
   }
+
+  @keyframes interviewLinkPulse {
+    0%, 100% {
+      border-color: #93c5fd;
+      background-color: #eff6ff;
+      box-shadow: 0 0 0 0 rgba(37, 99, 235, 0);
+    }
+    50% {
+      border-color: #2563eb;
+      background-color: #dbeafe;
+      box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.22);
+    }
+  }
+
+  .link-instruction-pulse {
+    border-color: #93c5fd;
+    animation: interviewLinkPulse 2s ease-in-out infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .link-instruction-pulse {
+      animation: none !important;
+      box-shadow: none !important;
+    }
+  }
 }

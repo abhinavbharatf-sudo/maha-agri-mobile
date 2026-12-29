@@ -5,8 +5,10 @@
 
 import { Controller, Get, Query } from '@nestjs/common';
 import { MasterDataService } from './master.service';
+import { Public } from '../../common/auth-decorators';
 
 @Controller('api/v1/master')
+@Public()
 export class MasterDataController {
   constructor(private readonly masterService: MasterDataService) {}
 

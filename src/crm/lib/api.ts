@@ -232,23 +232,14 @@ export interface CRMFollowUpReminder {
 // ------------------------------------------------------------------
 
 export async function fetchLeads(): Promise<CRMLead[]> {
-  // Ensure authenticated Supabase session if logged in with staff fallback
+  // Check authenticated Supabase session without hardcoded credential fallback
   try {
     const { data: sessionData } = await supabase.auth.getSession();
     if (!sessionData?.session) {
-      const stored = localStorage.getItem('maha_agri_auth_session');
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (parsed?.user?.email === 'admin@abhinavbharat.org') {
-          await supabase.auth.signInWithPassword({
-            email: 'admin@abhinavbharat.org',
-            password: 'Admin@123'
-          });
-        }
-      }
+      console.warn('[fetchLeads] No active Supabase session; relying on authorized session context.');
     }
   } catch (authErr) {
-    console.warn('[fetchLeads] Supabase session sync warning:', authErr);
+    console.warn('[fetchLeads] Supabase session check warning:', authErr);
   }
 
   // Query crm_leads with verified database relationships (interested_jobs, followups, calls)
@@ -467,23 +458,14 @@ export async function fetchLeads(): Promise<CRMLead[]> {
 }
 
 export async function fetchLeadDetails(leadId: string) {
-  // Ensure authenticated Supabase session if logged in with staff fallback
+  // Check authenticated Supabase session without hardcoded credential fallback
   try {
     const { data: sessionData } = await supabase.auth.getSession();
     if (!sessionData?.session) {
-      const stored = localStorage.getItem('maha_agri_auth_session');
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (parsed?.user?.email === 'admin@abhinavbharat.org') {
-          await supabase.auth.signInWithPassword({
-            email: 'admin@abhinavbharat.org',
-            password: 'Admin@123'
-          });
-        }
-      }
+      console.warn('[fetchLeadDetails] No active Supabase session; relying on authorized session context.');
     }
   } catch (authErr) {
-    console.warn('[fetchLeadDetails] Supabase session sync warning:', authErr);
+    console.warn('[fetchLeadDetails] Supabase session check warning:', authErr);
   }
 
   // Query crm_leads with verified relations only (rms_job_postings, activity_logs, calls, comments, followups)
@@ -778,7 +760,7 @@ export async function hasSentWelcomeTemplate(leadId: string): Promise<boolean> {
  */
 export async function ensureLeadExists(mobile: string, userId: string): Promise<CRMLead> {
   const sanitizedMobile = normalizeMobileNumber(mobile);
-  console.log(`[ensureLeadExists] Querying CRM lead for sanitized mobile: ***${sanitizedMobile.slice(-4)}`);
+  console.log('[ensureLeadExists] Querying CRM lead.');
   
   // 1. Check if lead exists (check both 10-digit and prefixed formats)
   const { data: existingLead, error: checkError } = await supabase
@@ -797,7 +779,7 @@ export async function ensureLeadExists(mobile: string, userId: string): Promise<
 
   if (existingLead) {
     // Lead exists: ensure otp_verified_at and updated_at are updated without touching other fields
-    console.log(`[ensureLeadExists] Lead already exists (ID: ${existingLead.id}, Code: ${existingLead.internal_candidate_id}). Updating timestamps.`);
+    console.log('[ensureLeadExists] Existing lead found. Updating timestamps.');
     const updatePayload: Record<string, any> = {
       otp_verified_at: existingLead.otp_verified_at || new Date().toISOString(),
       updated_at: new Date().toISOString()
@@ -821,7 +803,7 @@ export async function ensureLeadExists(mobile: string, userId: string): Promise<
   }
 
   // 2. Create new lead (internal_candidate_id auto-generated via SQL trigger)
-  console.log(`[ensureLeadExists] Creating new Visitor Lead for mobile: ***${sanitizedMobile.slice(-4)}`);
+  console.log('[ensureLeadExists] Creating new visitor lead.');
   let newLead: any = null;
   let insertError: any = null;
 

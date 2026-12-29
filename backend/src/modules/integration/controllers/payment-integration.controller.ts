@@ -6,6 +6,7 @@
 import { Controller, Post, Get, Body, Param, Headers, Req, HttpCode, HttpStatus } from '@nestjs/common';
 import { IsNumber, IsString, IsNotEmpty, IsOptional } from 'class-validator';
 import { PaymentGatewayService } from '../services/payment-gateway.service';
+import { Public, Roles } from '../../../common/auth-decorators';
 
 export class CreatePaymentOrderDto {
   @IsNumber()
@@ -97,6 +98,7 @@ export class PaymentIntegrationController {
   }
 
   @Post('webhooks')
+  @Public()
   @HttpCode(HttpStatus.OK)
   async handleWebhook(
     @Body() body: any,
@@ -108,6 +110,7 @@ export class PaymentIntegrationController {
   }
 
   @Post('refunds')
+  @Roles('admin', 'super_admin', 'finance')
   @HttpCode(HttpStatus.OK)
   async processRefund(@Body() body: RefundRequestDto) {
     return this.paymentService.processRefund(body);

@@ -1,10 +1,10 @@
 import React, { useState, useMemo } from 'react';
 import {
   MapPin, Building2, Globe, Compass, Layers, Calculator,
-  Sliders, ChevronDown, ChevronRight, CheckSquare, Square,
-  CheckCircle2, AlertCircle, Eye, EyeOff, Search, Lock,
-  RefreshCw, Check, Sparkles, Filter, Users, X, MinusCircle,
-  HelpCircle, ChevronUp, AlertTriangle,
+  Sliders, ChevronDown, ChevronRight,
+  CheckCircle2, AlertCircle, Eye, Search, Lock,
+  RefreshCw, Sparkles, X, MinusCircle,
+  ChevronUp, AlertTriangle,
 } from 'lucide-react';
 import type {
   RmsJobPosting, JobLocationType, VacancyAllocationsConfig, VacancyLevel, PostingLevel, JobLocationQuestion, CityLocationAllocation,
@@ -608,12 +608,6 @@ export default function HRLocationAndVacancyManager({
         multiple_locations_config: updated,
       },
     }));
-  };
-
-  // ── Handler: Vacancy Level Change (Taluka vs District) ─────────────────────
-  const handleVacancyLevelChange = (newLevel: VacancyLevel) => {
-    const newPostingLevel: PostingLevel = newLevel === 'district' ? 'District-wise' : 'Taluka-wise';
-    handlePostingLevelChange(newPostingLevel);
   };
 
   // ── Handler: Vacancy Per-District Default Change ───────────────────────────
@@ -1441,30 +1435,41 @@ export default function HRLocationAndVacancyManager({
             <div>
               <span className="text-xs font-bold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
                 <MapPin className="w-3.5 h-3.5 text-primary-600" />
-                Multiple Preferred Posting Locations
+                Allow candidates to select multiple preferred posting locations?
               </span>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                Allow candidates to express priority-based preferences across multiple districts and talukas.
+                Enable multiple location selection (up to 3 districts, up to 2 talukas for Taluka-level) or allow single location selection only.
               </p>
             </div>
-            <label className="inline-flex items-center gap-2 cursor-pointer self-start sm:self-center">
-              <input
-                type="checkbox"
-                checked={Boolean(multipleLocsConfig.enabled)}
-                onChange={e => handleToggleMultipleLocations(e.target.checked)}
-                className="rounded border-slate-300 text-primary-600 focus:ring-primary-500 h-4 w-4"
-              />
-              <span className="text-xs font-bold text-slate-700">
-                {multipleLocsConfig.enabled ? 'Enabled' : 'Disabled (Single Location)'}
-              </span>
-            </label>
+            <div className="flex items-center gap-2 self-start sm:self-center">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer px-3 py-1.5 rounded-lg border text-xs font-bold transition-all bg-white border-slate-300 hover:bg-slate-50 has-[:checked]:bg-primary-50 has-[:checked]:border-primary-600 has-[:checked]:text-primary-700">
+                <input
+                  type="radio"
+                  name="multiple_locations_toggle"
+                  checked={Boolean(multipleLocsConfig.enabled)}
+                  onChange={() => handleToggleMultipleLocations(true)}
+                  className="w-3.5 h-3.5 text-primary-600 focus:ring-primary-500"
+                />
+                <span>Yes &mdash; Enable Multiple Location Selection</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer px-3 py-1.5 rounded-lg border text-xs font-bold transition-all bg-white border-slate-300 hover:bg-slate-50 has-[:checked]:bg-slate-100 has-[:checked]:border-slate-400 has-[:checked]:text-slate-800">
+                <input
+                  type="radio"
+                  name="multiple_locations_toggle"
+                  checked={!multipleLocsConfig.enabled}
+                  onChange={() => handleToggleMultipleLocations(false)}
+                  className="w-3.5 h-3.5 text-primary-600 focus:ring-primary-500"
+                />
+                <span>No &mdash; Allow Single Location Selection Only</span>
+              </label>
+            </div>
           </div>
 
-          {multipleLocsConfig.enabled && (
+          {multipleLocsConfig.enabled ? (
             <div className="pt-3 border-t border-slate-200/80 grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                  Maximum Preferred Districts (Priority 1 to {multipleLocsConfig.maxDistricts || 3})
+                  Maximum Preferred Districts ({postingLevel === 'District-wise' ? 'District-Level Posting' : 'Taluka-Level Posting'})
                 </label>
                 <div className="flex items-center gap-2">
                   {[1, 2, 3].map(num => (
@@ -1483,7 +1488,7 @@ export default function HRLocationAndVacancyManager({
                   ))}
                 </div>
                 <p className="text-[10px] text-slate-500 mt-1">
-                  Candidates may optionally select up to this number of preferred districts in priority order.
+                  Candidates may select up to {multipleLocsConfig.maxDistricts || 3} preferred districts in priority order (Priority 1 to {multipleLocsConfig.maxDistricts || 3}).
                 </p>
               </div>
 
@@ -1491,13 +1496,25 @@ export default function HRLocationAndVacancyManager({
                 <label className="block text-[11px] font-bold text-slate-700 mb-1">
                   Maximum Preferred Talukas per District
                 </label>
-                <div className="px-3 py-1.5 bg-slate-100 border border-slate-200 rounded-lg text-slate-700 font-bold inline-block">
-                  2 Talukas (Equal Priority within District)
-                </div>
+                {postingLevel === 'District-wise' ? (
+                  <div className="px-3 py-1.5 bg-slate-100 border border-slate-200 rounded-lg text-slate-600 font-medium inline-block text-[11px]">
+                    Hidden (District-level recruitment &mdash; taluka selection is not applicable)
+                  </div>
+                ) : (
+                  <div className="px-3 py-1.5 bg-slate-100 border border-slate-200 rounded-lg text-slate-700 font-bold inline-block text-[11px]">
+                    Up to 2 Talukas per Selected District
+                  </div>
+                )}
                 <p className="text-[10px] text-slate-500 mt-1">
-                  Candidates may select up to 2 talukas under each selected district (Taluka-wise drive only).
+                  {postingLevel === 'District-wise'
+                    ? 'For District-level positions, candidates choose districts only. Taluka selection remains hidden.'
+                    : 'Candidates may select up to 2 talukas strictly belonging to each selected district.'}
                 </p>
               </div>
+            </div>
+          ) : (
+            <div className="pt-2 border-t border-slate-200/80 text-[11px] text-slate-500">
+              Single location selection only: Candidate can select only one preferred district {postingLevel === 'District-wise' ? '' : 'and one taluka'}.
             </div>
           )}
         </div>

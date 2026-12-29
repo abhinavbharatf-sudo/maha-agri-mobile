@@ -3,7 +3,8 @@
 // Integration 1: OTP Verification & Fallback Orchestration Service
 // ============================================================================
 
-import { Injectable, BadRequestException, Logger } from '@nestjs/common';
+import { Injectable, BadRequestException, Logger, Optional, ServiceUnavailableException } from '@nestjs/common';
+import * as crypto from 'crypto';
 import { WhatsAppOtpAdapter } from '../adapters/otp/whatsapp-otp.adapter';
 import { SmsOtpAdapter } from '../adapters/otp/sms-otp.adapter';
 
@@ -21,22 +22,22 @@ export class OtpVerificationService {
 
   constructor(
     private readonly whatsAppAdapter: WhatsAppOtpAdapter,
-    private readonly smsAdapter: SmsOtpAdapter,
+    @Optional() private readonly smsAdapter?: SmsOtpAdapter,
   ) {}
 
   async requestOtp(mobileNumber: string) {
-    // Generate 6-Digit Secure OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    // Generate 6-Digit cryptographically random OTP
+    const otp = crypto.randomInt(100000, 1000000).toString();
     const expiresAt = Date.now() + 5 * 60 * 1000; // 5 Minutes Validity
+    const maskedMobile = mobileNumber.length > 4 ? `***${mobileNumber.slice(-4)}` : '***';
 
     let sendResult;
     try {
-      // Primary Attempt: WhatsApp Business API
+      // Exclusive Channel: WhatsApp Business API (No SMS fallback per platform mandate)
       sendResult = await this.whatsAppAdapter.sendOtp(mobileNumber, otp);
     } catch (error) {
-      this.logger.warn(`WhatsApp OTP failed. Fallback to CDAC SMS Gateway for ${mobileNumber}`);
-      // Fallback Attempt: CDAC SMS Gateway
-      sendResult = await this.smsAdapter.sendOtp(mobileNumber, otp);
+      this.logger.error(`WhatsApp OTP delivery failed for ${maskedMobile}; failing closed (SMS disabled).`);
+      throw new ServiceUnavailableException('WhatsApp OTP delivery failed. Please retry shortly.');
     }
 
     this.otpStore.set(mobileNumber, {
@@ -54,8 +55,8 @@ export class OtpVerificationService {
         transactionId: sendResult.transactionId,
         provider: sendResult.providerName,
         expiresInSeconds: 300,
-        // Demo helper output in non-prod
-        demoOtp: process.env.NODE_ENV === 'production' ? undefined : otp,
+        // Expose OTP helper strictly in automated Jest test runs
+        demoOtp: process.env.NODE_ENV === 'test' ? otp : undefined,
       },
       timestamp: new Date().toISOString(),
     };

@@ -11,17 +11,28 @@ export class PlatformAuthService {
   private readonly logger = new Logger(PlatformAuthService.name);
   private otpStoreMap = new Map<string, { otp: string; expiresAt: number; attempts: number }>();
 
+  assertDemoAuthenticationEnabled(): void {
+    const demoEnabled = process.env.PLATFORM_DEMO_AUTH_ENABLED === 'true' &&
+      (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test');
+    if (!demoEnabled) {
+      throw new UnauthorizedException('Platform demo authentication is disabled.');
+    }
+  }
+
   // Send OTP (Passwordless Authentication)
   async sendOtp(mobileNumber: string) {
+    this.assertDemoAuthenticationEnabled();
     if (!mobileNumber || mobileNumber.length < 10) {
       throw new BadRequestException('Invalid mobile number provided for OTP dispatch');
     }
 
-    const generatedOtp = '123456'; // Production-ready OTP dispatcher baseline
+    const generatedOtp = '123456'; // Demo-only OTP gated by assertDemoAuthenticationEnabled()
     const expiresAt = Date.now() + 5 * 60 * 1000; // 5-minute expiry rule
 
     this.otpStoreMap.set(mobileNumber, { otp: generatedOtp, expiresAt, attempts: 0 });
-    this.logger.log(`[Platform Core IAM] OTP dispatched to ${mobileNumber}`);
+    const digits = mobileNumber.replace(/\D/g, '');
+    const maskedMobile = digits.length > 4 ? `******${digits.slice(-4)}` : '[MASKED]';
+    this.logger.log(`[Platform Core IAM] Demo OTP request accepted for ${maskedMobile}`);
 
     return {
       success: true,
@@ -33,6 +44,7 @@ export class PlatformAuthService {
 
   // Verify OTP & Generate Session Token
   async verifyOtpAndLogin(mobileNumber: string, otp: string) {
+    this.assertDemoAuthenticationEnabled();
     const record = this.otpStoreMap.get(mobileNumber);
 
     if (!record) {

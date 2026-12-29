@@ -5,6 +5,7 @@
 
 import { Controller, Post, Get, Body, Param, Query, HttpCode, HttpStatus } from '@nestjs/common';
 import { DocumentEngineService, SupportedDocumentType } from '../services/document-engine.service';
+import { Public, Roles } from '../../../common/auth-decorators';
 
 export class GenerateDocumentDto {
   documentType!: SupportedDocumentType;
@@ -19,12 +20,14 @@ export class DocumentIntegrationController {
   constructor(private readonly documentEngineService: DocumentEngineService) {}
 
   @Post('generate')
+  @Roles('admin', 'super_admin', 'hr', 'hr_manager', 'officer')
   @HttpCode(HttpStatus.CREATED)
   async generateDocument(@Body() body: GenerateDocumentDto) {
     return this.documentEngineService.generateDocument(body);
   }
 
   @Get('verify/:qrCode')
+  @Public()
   async verifyQrCode(@Param('qrCode') qrCode: string) {
     return this.documentEngineService.verifyQrCode(qrCode);
   }

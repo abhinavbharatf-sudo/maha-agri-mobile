@@ -7,8 +7,10 @@
 import { Controller, Post, Get, HttpCode, HttpStatus } from '@nestjs/common';
 import { ScaleReliabilityService } from '../services/scale-reliability.service';
 import { ScaleRolloutService } from '../services/scale-rollout.service';
+import { Roles } from '../../../common/auth-decorators';
 
 @Controller('api/v1/scale')
+@Roles('admin', 'super_admin')
 export class ScaleOperationsController {
   constructor(
     private readonly reliabilityService: ScaleReliabilityService,

@@ -137,6 +137,16 @@ export default function MyProfile() {
 
   return (
     <div className="space-y-6 max-w-4xl">
+      {/* ── Back to Dashboard Navigation ────────────────────────────────────── */}
+      <div className="flex items-center justify-between">
+        <Link
+          to="/candidate/dashboard"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-800 transition-all duration-200 hover:-translate-x-0.5 group"
+        >
+          <span className="transition-transform duration-200 group-hover:-translate-x-1">←</span> Back to Dashboard
+        </Link>
+      </div>
+
       {/* ── Top Header Banner ──────────────────────────────────────────────── */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">

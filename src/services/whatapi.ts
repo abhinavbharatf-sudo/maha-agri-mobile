@@ -17,6 +17,8 @@
  */
 
 import env from '../lib/config/env';
+import { supabase, candidateSupabase } from '../lib/supabase/client';
+import { WHATSAPP_TEMPLATE_SLUGS } from './whatsappTemplates';
 
 const EDGE_URL = `${env.supabaseUrl}/functions/v1/whatsapp`;
 
@@ -81,6 +83,8 @@ export interface SendOtpMessageOptions {
   language?: string;
   /** Override the auto-generated idempotency key. */
   idempotencyKey?: string;
+  /** Optional Cloudflare Turnstile verification token for bot protection. */
+  cfTurnstileToken?: string;
 }
 
 export interface SendOtpMessageResult {
@@ -114,11 +118,26 @@ export interface WhatApiDiagnostics {
 // ─── Internal fetch helper ─────────────────────────────────────────────────────
 
 async function callEdgeFunction(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  let authToken = env.supabaseAnonKey;
+  if (body.action === 'sendTemplate') {
+    try {
+      const staffSess = (await supabase.auth.getSession()).data.session;
+      const candSess = staffSess ? null : (await candidateSupabase.auth.getSession()).data.session;
+      const sessionToken = staffSess?.access_token || candSess?.access_token;
+      if (sessionToken) {
+        authToken = sessionToken;
+      }
+    } catch {
+      // Edge Function rejects unauthenticated sendTemplate calls
+    }
+  }
+
   const res = await fetch(EDGE_URL, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${env.supabaseAnonKey}`,
+      Authorization: `Bearer ${authToken}`,
+      apikey: env.supabaseAnonKey,
     },
     body: JSON.stringify(body),
   });
@@ -309,15 +328,14 @@ export async function sendOTP(
   try {
     if (!phone?.trim()) return { success: false, error: 'Phone number is required.' };
 
-    console.log('[DEBUG] whatapi.ts: sendOTP() called. Sending request to Edge Function...');
     const idKey = options?.idempotencyKey ?? `otpmsg:${phone}`;
     const data = await dedupe(idKey, () =>
       callEdgeFunction({
         action: 'generateOtp',
-        phone: phone
+        phone: phone,
+        ...(options?.cfTurnstileToken ? { cfTurnstileToken: options.cfTurnstileToken } : {}),
       }),
     );
-    console.log('[DEBUG] whatapi.ts: Edge Function response received:', data);
 
     return {
       success: true,
@@ -341,7 +359,7 @@ export async function sendOTP(
 export async function verifyCustomOtp(
   phone: string,
   token: string,
-): Promise<{ success: boolean; password?: string; error?: string; isNewUser?: boolean; leadId?: string | null; internalCandidateId?: string | null }> {
+): Promise<{ success: boolean; password?: string; loginEmail?: string | null; error?: string; isNewUser?: boolean; leadId?: string | null; internalCandidateId?: string | null }> {
   try {
     if (!phone?.trim()) return { success: false, error: 'Phone number is required.' };
     if (!token?.trim()) return { success: false, error: 'OTP code is required.' };
@@ -355,6 +373,7 @@ export async function verifyCustomOtp(
     return {
       success: true,
       password: data.password as string | undefined,
+      loginEmail: (data.loginEmail as string | null | undefined) ?? null,
       isNewUser: data.isNewUser as boolean | undefined,
       leadId: (data.leadId as string | null | undefined) ?? null,
       internalCandidateId: (data.internalCandidateId as string | null | undefined) ?? null,
@@ -372,17 +391,27 @@ export async function verifyCustomOtp(
  * sendTemplateMessage() without touching this file.
  */
 export const WHATSAPP_TEMPLATES = {
-  OTP: 'otp',
+  OTP: WHATSAPP_TEMPLATE_SLUGS.OTP_META_TEMPLATE,
   USER_ALERT_9: 'user_alert_9',
-  APPLICATION_SUBMITTED: 'application_received',
-  APPLICATION_APPROVED: 'application_approved',
-  APPLICATION_REJECTED: 'application_rejected',
-  INTERVIEW_SCHEDULE: 'interview_schedule',
+  WELCOME: WHATSAPP_TEMPLATE_SLUGS.WELCOME,
+  APPLICATION_SUBMITTED: WHATSAPP_TEMPLATE_SLUGS.APPLICATION_RECEIVED,
+  APPLICATION_UNDER_REVIEW: WHATSAPP_TEMPLATE_SLUGS.APPLICATION_UNDER_REVIEW,
+  PAYMENT_PENDING_REMINDER: WHATSAPP_TEMPLATE_SLUGS.PAYMENT_PENDING_REMINDER,
+  PAYMENT_SUCCESS: WHATSAPP_TEMPLATE_SLUGS.PAYMENT_SUCCESSFUL,
+  PAYMENT_FAILED: WHATSAPP_TEMPLATE_SLUGS.PAYMENT_FAILED,
+  HR_SHORTLISTED: WHATSAPP_TEMPLATE_SLUGS.HR_SHORTLISTED,
+  HR_NOT_SHORTLISTED: WHATSAPP_TEMPLATE_SLUGS.HR_NOT_SHORTLISTED,
+  APPLICATION_APPROVED: WHATSAPP_TEMPLATE_SLUGS.FINAL_SELECTED,
+  APPLICATION_REJECTED: WHATSAPP_TEMPLATE_SLUGS.FINAL_NOT_SELECTED,
+  INTERVIEW_INVITATION: WHATSAPP_TEMPLATE_SLUGS.INTERVIEW_INVITATION,
+  INTERVIEW_SCHEDULE: WHATSAPP_TEMPLATE_SLUGS.INTERVIEW_BOOKING_CONFIRMED,
+  INTERVIEW_REMINDER_24H: WHATSAPP_TEMPLATE_SLUGS.INTERVIEW_REMINDER_24H,
+  INTERVIEW_JOINING_LINK: WHATSAPP_TEMPLATE_SLUGS.INTERVIEW_JOINING_LINK,
+  INTERVIEW_RESCHEDULED: WHATSAPP_TEMPLATE_SLUGS.INTERVIEW_RESCHEDULED,
+  INTERVIEW_REATTEMPT_APPROVED: WHATSAPP_TEMPLATE_SLUGS.INTERVIEW_REATTEMPT_APPROVED,
   DOCUMENT_VERIFICATION: 'document_verification',
   APPOINTMENT_LETTER: 'appointment_letter',
   JOINING_CONFIRMATION: 'joining_confirmation',
-  PAYMENT_SUCCESS: 'payment_success',
-  PAYMENT_FAILED: 'payment_failed',
   FARMER_REGISTRATION: 'farmer_registration',
   SOIL_SAMPLE_RECEIVED: 'soil_sample_received',
   SOIL_REPORT_READY: 'soil_report_ready',

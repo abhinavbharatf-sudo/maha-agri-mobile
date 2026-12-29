@@ -1,9 +1,11 @@
 import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Phone, MessageSquare, ArrowRight, RefreshCw, X, CheckCircle, Shield, AlertTriangle } from 'lucide-react';
+import { Phone, ArrowRight, RefreshCw, X, CheckCircle, Shield } from 'lucide-react';
 import { useCandidateAuth } from '../lib/CandidateAuthContext';
 import { normalizeMobileNumber } from '../../lib/utils';
+import { maskPhoneForLog } from '../../lib/utils/security';
 import { isDummyOtpMode, verifyDummyOtp, DUMMY_OTP_CODE } from '../lib/dummyOtp';
+import TurnstileWidget, { isTurnstileConfigured } from '../../components/security/TurnstileWidget';
 
 interface OTPLoginModalProps {
   isOpen: boolean;
@@ -24,10 +26,12 @@ export default function OTPLoginModal({ isOpen, onClose, onSuccess, title, subti
   const [error, setError] = useState<string | null>(null);
   const [resendTimer, setResendTimer] = useState(0);
   const [sentSuccess, setSentSuccess] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
   const otpRefs = useRef<(HTMLInputElement | null)[]>([]);
-  const generatedOtpRef = useRef('');
 
   const dummyActive = isDummyOtpMode();
+  const turnstileActive = isTurnstileConfigured() && !dummyActive;
 
   useEffect(() => {
     if (!isOpen) {
@@ -37,6 +41,8 @@ export default function OTPLoginModal({ isOpen, onClose, onSuccess, title, subti
       setError(null);
       setResendTimer(0);
       setSentSuccess(false);
+      setTurnstileToken('');
+      setTurnstileResetKey((k) => k + 1);
     }
   }, [isOpen]);
 
@@ -55,7 +61,7 @@ export default function OTPLoginModal({ isOpen, onClose, onSuccess, title, subti
     setLoading(true);
 
     if (dummyActive) {
-      console.log(`[LOCAL TEST MODE] Simulated OTP dispatch for +91${mobile}. Test OTP is ${DUMMY_OTP_CODE}. WhatsApp API bypassed.`);
+      console.log(`[LOCAL TEST MODE] Simulated OTP dispatch for ${maskPhoneForLog(mobile)}. WhatsApp API bypassed.`);
       setLoading(false);
       setSentSuccess(true);
       setResendTimer(30);
@@ -67,12 +73,22 @@ export default function OTPLoginModal({ isOpen, onClose, onSuccess, title, subti
       return;
     }
     
-    console.log(`[DEBUG] 2. Calling requestOtp() for mobile: ${mobile}`);
-    const { error: sendErr } = await requestOtp(mobile);
+    if (turnstileActive && !turnstileToken) {
+      return setError('Please complete the security verification check before requesting OTP.');
+    }
+
+    console.log(`[DEBUG] 2. Calling requestOtp() for mobile: ${maskPhoneForLog(mobile)}`);
+    const { error: sendErr } = await requestOtp(mobile, turnstileToken || undefined);
     console.log(`[DEBUG] 6. requestOtp() returned. Error:`, sendErr);
     
     setLoading(false);
-    if (sendErr) return setError(sendErr);
+    if (sendErr) {
+      if (turnstileActive) {
+        setTurnstileToken('');
+        setTurnstileResetKey((k) => k + 1);
+      }
+      return setError(sendErr);
+    }
     setSentSuccess(true);
     setResendTimer(30);
     setTimeout(() => {
@@ -120,9 +136,25 @@ export default function OTPLoginModal({ isOpen, onClose, onSuccess, title, subti
       }
 
       const cleanMobile = normalizeMobileNumber(mobile);
+
+      // Attempt Staging dummy login to establish authoritative Supabase authenticated session
+      try {
+        const { candidateSupabase } = await import('../../lib/supabase/client');
+        const { data: loginData } = await (candidateSupabase.rpc as any)('rms_staging_dummy_otp_login', {
+          p_mobile: cleanMobile,
+          p_token: token,
+        });
+        if (loginData?.email && loginData?.password) {
+          await candidateSupabase.auth.signInWithPassword({
+            email: loginData.email,
+            password: loginData.password,
+          });
+        }
+      } catch {}
+
       setVerifiedMobile(cleanMobile);
 
-      console.log(`[LOCAL TEST MODE] Test OTP ${DUMMY_OTP_CODE} successfully verified for +91${cleanMobile}. Simulating WELCOME RECRUITMENT PORTAL flow.`);
+      console.log(`[LOCAL TEST MODE] Test OTP verified for ${maskPhoneForLog(cleanMobile)}. Simulating WELCOME RECRUITMENT PORTAL flow.`);
       setLoading(false);
       setStep('success');
       setTimeout(() => onSuccess(false, cleanMobile), 800);
@@ -147,7 +179,7 @@ export default function OTPLoginModal({ isOpen, onClose, onSuccess, title, subti
     setLoading(true);
 
     if (dummyActive) {
-      console.log(`[LOCAL TEST MODE] Resend simulated for +91${mobile}. Test OTP remains ${DUMMY_OTP_CODE}. WhatsApp API bypassed.`);
+      console.log(`[LOCAL TEST MODE] Resend simulated for ${maskPhoneForLog(mobile)}. WhatsApp API bypassed.`);
       setLoading(false);
       setResendTimer(30);
       otpRefs.current[0]?.focus();
@@ -280,9 +312,17 @@ export default function OTPLoginModal({ isOpen, onClose, onSuccess, title, subti
                       <p className="text-sm text-red-600 bg-red-50 px-3 py-2 rounded-lg">{error}</p>
                     )}
 
+                    {turnstileActive && (
+                      <TurnstileWidget
+                        action="otp_login"
+                        onTokenChange={setTurnstileToken}
+                        resetKey={turnstileResetKey}
+                      />
+                    )}
+
                     <button
                       type="submit"
-                      disabled={loading || mobile.length !== 10}
+                      disabled={loading || mobile.length !== 10 || (turnstileActive && !turnstileToken)}
                       className="w-full flex items-center justify-center gap-2 px-6 py-3.5 bg-primary-900 text-white font-semibold rounded-xl hover:bg-primary-800 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
                     >
                       {loading ? (
@@ -327,7 +367,7 @@ export default function OTPLoginModal({ isOpen, onClose, onSuccess, title, subti
                       <label className="block text-sm font-semibold text-primary-800 mb-3">
                         Enter 6-digit OTP
                       </label>
-                      <div className="flex gap-2 justify-center" onPaste={handleOtpPaste}>
+                      <div className="flex gap-2 sm:gap-2.5 justify-center mx-auto max-w-xs" onPaste={handleOtpPaste}>
                         {otp.map((digit, i) => (
                           <input
                             key={i}
@@ -338,7 +378,7 @@ export default function OTPLoginModal({ isOpen, onClose, onSuccess, title, subti
                             value={digit}
                             onChange={e => handleOtpChange(i, e.target.value)}
                             onKeyDown={e => handleOtpKeyDown(i, e)}
-                            className={`w-12 h-14 text-center text-xl font-bold border-2 rounded-xl transition-all focus:outline-none ${
+                            className={`w-10 sm:w-11 h-12 sm:h-13 text-center text-xl font-bold border-2 rounded-xl transition-all focus:outline-none ${
                               digit
                                 ? 'border-primary-600 bg-primary-50 text-primary-900'
                                 : 'border-primary-200 focus:border-primary-500'

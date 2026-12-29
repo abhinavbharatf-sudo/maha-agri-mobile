@@ -7,13 +7,39 @@
 import { Injectable, OnModuleInit, OnModuleDestroy, Logger } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
 
+function resolvePooledDatabaseUrl(): string | undefined {
+  const raw = (process.env.DATABASE_URL || '').trim();
+  if (!raw || (!raw.startsWith('postgres://') && !raw.startsWith('postgresql://'))) {
+    return undefined;
+  }
+  try {
+    const parsed = new URL(raw);
+    const isPooler = parsed.port === '6543' || parsed.hostname.includes('pooler.supabase.com');
+    if (!isPooler) return undefined;
+    let changed = false;
+    if (!parsed.searchParams.has('pool_timeout')) {
+      parsed.searchParams.set('pool_timeout', '30');
+      changed = true;
+    }
+    if (!parsed.searchParams.has('connection_limit')) {
+      parsed.searchParams.set('connection_limit', '20');
+      changed = true;
+    }
+    return changed ? parsed.toString() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(PrismaService.name);
   private isConnected = false;
 
   constructor() {
+    const tunedUrl = resolvePooledDatabaseUrl();
     super({
+      ...(tunedUrl ? { datasources: { db: { url: tunedUrl } } } : {}),
       log: process.env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],
     });
   }

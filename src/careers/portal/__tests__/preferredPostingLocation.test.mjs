@@ -47,10 +47,10 @@ function determinePostingLevel(job) {
 }
 
 test('Preferred Posting Location — Drive Type & Dynamic Geography Architecture', async (t) => {
-  const step2Path = resolve(process.cwd(), 'project/src/careers/portal/steps/Step2JobSpecific.tsx');
+  const step2Path = resolve(process.cwd(), 'src/careers/portal/steps/Step2JobSpecific.tsx');
   const step2Content = readFileSync(step2Path, 'utf8');
 
-  const geoPath = resolve(process.cwd(), 'project/src/data/maharashtraGeography.ts');
+  const geoPath = resolve(process.cwd(), 'src/data/maharashtraGeography.ts');
   const geoContent = readFileSync(geoPath, 'utf8');
 
   await t.test('1. Section 4 Header is explicitly PREFERRED POSTING LOCATION and marked mandatory', () => {
@@ -145,7 +145,7 @@ test('Preferred Posting Location — Drive Type & Dynamic Geography Architecture
   });
 
   await t.test('6. Data persistence schema: preferredDistrict and preferredTaluka mappings', () => {
-    const apiPath = resolve(process.cwd(), 'project/src/careers/portal/api.ts');
+    const apiPath = resolve(process.cwd(), 'src/careers/portal/api.ts');
     const apiContent = readFileSync(apiPath, 'utf8');
 
     // Confirm preferred_district and preferred_taluka are mapped in submission RPC and drafts

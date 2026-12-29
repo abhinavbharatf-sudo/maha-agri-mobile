@@ -202,9 +202,10 @@ export class SupabaseAuthProvider implements IAuthRepository {
       }
 
       if (authRes.error || !authRes.data?.user) {
-        // Enforce staging/production security: Disable mock fallback when connected to live Supabase
-        const isLiveSupabaseEnv = Boolean(import.meta.env.VITE_SUPABASE_URL);
-        if (isLiveSupabaseEnv) {
+        // Synthetic demo identities are strictly limited to local Vite development with explicit opt-in.
+        const isDemoAuthEnabled = import.meta.env.DEV === true &&
+          import.meta.env.VITE_ENABLE_DEMO_AUTH === 'true';
+        if (!isDemoAuthEnabled) {
           return {
             success: false,
             error: 'Invalid Employee ID or Password.',

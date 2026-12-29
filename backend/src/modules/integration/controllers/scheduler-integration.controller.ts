@@ -5,12 +5,14 @@
 
 import { Controller, Get, Post, Param, Body, HttpCode, HttpStatus } from '@nestjs/common';
 import { ScheduledTasksService } from '../services/scheduled-tasks.service';
+import { Roles } from '../../../common/auth-decorators';
 
 export class ToggleJobDto {
   enable!: boolean;
 }
 
 @Controller('api/v1/integration/scheduler')
+@Roles('admin', 'super_admin')
 export class SchedulerIntegrationController {
   constructor(private readonly tasksService: ScheduledTasksService) {}
 

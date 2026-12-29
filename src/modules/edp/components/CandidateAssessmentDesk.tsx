@@ -327,7 +327,7 @@ export const CandidateAssessmentDesk: React.FC<CandidateAssessmentDeskProps> = (
     setOfficerRemarks('');
 
     // Trigger Notification Queue payload log
-    console.log(`[NOTIFICATION QUEUE] Event payload created for Candidate ${selectedCandidate.candidateId}: Status -> ${newStatus}`);
+    console.log(`[NOTIFICATION QUEUE] Event payload created: Status -> ${newStatus}`);
 
     const actionText =
       decisionChoice === 'APPROVE_FOR_DV'

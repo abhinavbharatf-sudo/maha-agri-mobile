@@ -5,22 +5,22 @@ import { resolve } from 'node:path';
 
 describe('Careers Candidate Application: Direct Return to Review & Mandatory Consent Modals', () => {
 
-  const wizardPath = resolve(process.cwd(), 'project/src/careers/portal/CandidateApplyWizard.tsx');
+  const wizardPath = resolve(process.cwd(), 'src/careers/portal/CandidateApplyWizard.tsx');
   const wizardContent = readFileSync(wizardPath, 'utf8');
 
-  const step1Path = resolve(process.cwd(), 'project/src/careers/portal/steps/Step1CreateProfile.tsx');
+  const step1Path = resolve(process.cwd(), 'src/careers/portal/steps/Step1CreateProfile.tsx');
   const step1Content = readFileSync(step1Path, 'utf8');
 
-  const step2MasterPath = resolve(process.cwd(), 'project/src/careers/portal/steps/Step2MasterProfile.tsx');
+  const step2MasterPath = resolve(process.cwd(), 'src/careers/portal/steps/Step2MasterProfile.tsx');
   const step2MasterContent = readFileSync(step2MasterPath, 'utf8');
 
-  const step2JobPath = resolve(process.cwd(), 'project/src/careers/portal/steps/Step2JobSpecific.tsx');
+  const step2JobPath = resolve(process.cwd(), 'src/careers/portal/steps/Step2JobSpecific.tsx');
   const step2JobContent = readFileSync(step2JobPath, 'utf8');
 
-  const step3ReviewPath = resolve(process.cwd(), 'project/src/careers/portal/steps/Step3ReviewSubmit.tsx');
+  const step3ReviewPath = resolve(process.cwd(), 'src/careers/portal/steps/Step3ReviewSubmit.tsx');
   const step3ReviewContent = readFileSync(step3ReviewPath, 'utf8');
 
-  const apiPath = resolve(process.cwd(), 'project/src/careers/portal/api.ts');
+  const apiPath = resolve(process.cwd(), 'src/careers/portal/api.ts');
   const apiContent = readFileSync(apiPath, 'utf8');
 
   // ── 1. Direct Return to Review Verification ─────────────────────────────────

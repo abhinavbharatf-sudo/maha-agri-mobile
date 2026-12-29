@@ -5,8 +5,10 @@
 
 import { Controller, Get, Post, Body } from '@nestjs/common';
 import { NotificationService } from './notification.service';
+import { Roles } from '../../common/auth-decorators';
 
 @Controller('api/v1/notifications')
+@Roles('admin', 'super_admin', 'hr', 'hr_manager', 'officer')
 export class NotificationController {
   constructor(private readonly notificationService: NotificationService) {}
 

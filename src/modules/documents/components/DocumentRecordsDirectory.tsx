@@ -18,6 +18,7 @@ import {
   DocumentLifecycleStatus
 } from '../types/document.types';
 import { DocumentGenerationRecordsService } from '../services/DocumentGenerationRecordsService';
+import { safeExternalHttpUrl } from '../../../lib/utils/security';
 import { FileText, ShieldCheck, QrCode, Search, Award, CheckCircle2, AlertTriangle, Layers, Lock, Download, RefreshCw, XCircle, FileSpreadsheet, Plus, ExternalLink } from 'lucide-react';
 
 export const DocumentRecordsDirectory: React.FC = () => {
@@ -397,9 +398,16 @@ export const DocumentRecordsDirectory: React.FC = () => {
                     <td className="p-3 font-mono font-bold text-blue-700">{r.documentCode}</td>
                     <td className="p-3 font-mono text-[10px] text-slate-600 truncate max-w-[180px]">{r.integrityHash}</td>
                     <td className="p-3 font-mono text-[10px] text-blue-600 flex items-center gap-1">
-                      <a href={r.verificationUrl} target="_blank" rel="noreferrer" className="hover:underline flex items-center gap-1">
-                        {r.verificationUrl} <ExternalLink className="w-3 h-3" />
-                      </a>
+                      {(() => {
+                        const safeVerificationUrl = safeExternalHttpUrl(r.verificationUrl, { allowRelative: true });
+                        return safeVerificationUrl ? (
+                          <a href={safeVerificationUrl} target="_blank" rel="noopener noreferrer" className="hover:underline flex items-center gap-1">
+                            {r.verificationUrl} <ExternalLink className="w-3 h-3" />
+                          </a>
+                        ) : (
+                          <span className="text-slate-400 italic">Invalid URL</span>
+                        );
+                      })()}
                     </td>
                     <td className="p-3">
                       <span

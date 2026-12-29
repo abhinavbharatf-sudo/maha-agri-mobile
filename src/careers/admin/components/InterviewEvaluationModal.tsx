@@ -40,16 +40,13 @@ export default function InterviewEvaluationModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [existingEvals, setExistingEvals] = useState<RmsInterviewEvaluation[]>([]);
-  const [loadingEvals, setLoadingEvals] = useState(true);
 
   const totalScore = commScore + subjectScore + expScore + practicalScore + overallScore;
 
   useEffect(() => {
     if (!isOpen || !applicationId) return;
-    setLoadingEvals(true);
     getApplicationEvaluations(applicationId).then(res => {
       setExistingEvals(res.data);
-      setLoadingEvals(false);
     });
   }, [isOpen, applicationId]);
 

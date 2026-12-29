@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, useCallback, useMemo, t
 import type { Session, User } from '@supabase/supabase-js';
 import { candidateSupabase } from '../../lib/supabase/client';
 import { normalizeMobileNumber } from '../../lib/utils';
+import { maskPhoneForLog } from '../../lib/utils/security';
 import type { RmsCandidateProfile } from '../lib/types';
 import { getCandidateProfile } from '../lib/api';
 import { ensureLeadExists } from '../../crm/lib/api';
@@ -16,7 +17,7 @@ interface CandidateAuthContextValue {
   verifiedMobile: string;
   loading: boolean;
   profileLoading: boolean;
-  requestOtp: (mobile: string) => Promise<{ error: string | null }>;
+  requestOtp: (mobile: string, cfTurnstileToken?: string) => Promise<{ error: string | null }>;
   verifyOtp: (mobile: string, token: string) => Promise<{ error: string | null; isNewUser: boolean }>;
   setVerifiedMobile: (mobile: string) => void;
   signOut: () => Promise<void>;
@@ -126,14 +127,35 @@ export function CandidateAuthProvider({ children }: { children: ReactNode }) {
         sessPhone &&
         sessPhone.length === 10 &&
         sess.user.phone_confirmed_at &&
-        !sess.user.email
+        (!sess.user.email || sess.user.email.endsWith('@maha-agri.test') || sess.user.email.endsWith('@maha-agri-test.internal'))
       );
 
       if (!isCandidatePhoneSession) {
         setSession(null);
         setProfile(null);
         if (isDummyOtpMode() && storedMobile) {
-          loadProfile(`dummy-candidate-${storedMobile}`, storedMobile).finally(() => {
+          (async () => {
+            try {
+              const { data: loginData } = await (candidateSupabase.rpc as any)('rms_staging_dummy_otp_login', {
+                p_mobile: storedMobile,
+                p_token: '123456',
+              });
+              if (loginData?.email && loginData?.password) {
+                const { data: signData } = await candidateSupabase.auth.signInWithPassword({
+                  email: loginData.email,
+                  password: loginData.password,
+                });
+                if (signData?.session) {
+                  setSession(signData.session);
+                  if (signData.user) {
+                    await loadProfile(signData.user.id, storedMobile);
+                  }
+                  return;
+                }
+              }
+            } catch {}
+            await loadProfile(`dummy-candidate-${storedMobile}`, storedMobile);
+          })().finally(() => {
             if (mounted) setLoading(false);
           });
         } else {
@@ -154,9 +176,13 @@ export function CandidateAuthProvider({ children }: { children: ReactNode }) {
       }
 
       setSession(sess);
-      loadProfile(sess.user.id, sessPhone).finally(() => {
-        if (mounted) setLoading(false);
-      });
+      if (sess) {
+        loadProfile(sess.user.id, sessPhone).finally(() => {
+          if (mounted) setLoading(false);
+        });
+      } else if (mounted) {
+        setLoading(false);
+      }
     });
 
     const { data: sub } = candidateSupabase.auth.onAuthStateChange((_event, newSession) => {
@@ -168,7 +194,7 @@ export function CandidateAuthProvider({ children }: { children: ReactNode }) {
           sessPhone &&
           sessPhone.length === 10 &&
           newSession.user.phone_confirmed_at &&
-          !newSession.user.email
+          (!newSession.user.email || newSession.user.email.endsWith('@maha-agri.test'))
         );
 
         if (!isCandidatePhoneSession) {
@@ -202,14 +228,14 @@ export function CandidateAuthProvider({ children }: { children: ReactNode }) {
     };
   }, [loadProfile, storedMobile]);
 
-  const requestOtp = useCallback(async (mobile: string) => {
+  const requestOtp = useCallback(async (mobile: string, cfTurnstileToken?: string) => {
     const timestamp = new Date().toISOString();
     console.log(`[FRONTEND LOG] ${timestamp} - User clicked Send OTP. Triggering requestOtp()`);
     const phone = `+91${normalizeMobileNumber(mobile)}`;
     
     console.log(`[FRONTEND LOG] ${timestamp} - Calling sendOTP() from whatapi.ts (which triggers action: 'generateOtp')`);
-    const res = await sendOTP(phone);
-    console.log(`[FRONTEND LOG] ${timestamp} - Edge function returned:`, res);
+    const res = await sendOTP(phone, cfTurnstileToken ? { cfTurnstileToken } : undefined);
+    console.log(`[FRONTEND LOG] ${timestamp} - Edge function returned: success=${Boolean(res?.success)}`);
     
     return { error: res.success ? null : (res.error || 'Failed to send OTP') };
   }, []);
@@ -221,7 +247,6 @@ export function CandidateAuthProvider({ children }: { children: ReactNode }) {
     // 0. Reset previous profile and session to prevent cross-account bleeding during auth switch
     setProfile(null);
     setSession(null);
-    setVerifiedMobile(cleanMobile);
 
     // 1. Verify against Edge Function securely
     const verifyRes = await verifyCustomOtp(phone, token);
@@ -232,13 +257,28 @@ export function CandidateAuthProvider({ children }: { children: ReactNode }) {
 
     console.log(`[${new Date().toISOString()}] 1. OTP Verified`);
       
-    // 2. Establish isolated Supabase Candidate Session using the cryptographically secure password
-    const { data, error } = await candidateSupabase.auth.signInWithPassword({ 
-      phone, 
-      password: verifyRes.password 
-    });
+    // 2. Establish isolated Supabase Candidate Session using verified synthetic login email (bypasses disabled Phone provider)
+    // while strictly preserving phone_confirmed_at and falling back to phone auth when loginEmail is omitted.
+    let authResult = verifyRes.loginEmail
+      ? await candidateSupabase.auth.signInWithPassword({
+          email: verifyRes.loginEmail,
+          password: verifyRes.password,
+        })
+      : await candidateSupabase.auth.signInWithPassword({
+          phone,
+          password: verifyRes.password,
+        });
 
-    console.log(`[verifyOtp] signInWithPassword() response: Data=${JSON.stringify(data)}, Error=${error ? JSON.stringify(error) : 'null'}`);
+    if (authResult.error && verifyRes.loginEmail) {
+      authResult = await candidateSupabase.auth.signInWithPassword({
+        phone,
+        password: verifyRes.password,
+      });
+    }
+
+    const { data, error } = authResult;
+
+    console.log(`[verifyOtp] signInWithPassword() completed. Session=${Boolean(data?.session)}, Error=${error ? error.message : 'null'}`);
 
     if (error) {
        return { error: error.message, isNewUser: false };
@@ -269,11 +309,11 @@ export function CandidateAuthProvider({ children }: { children: ReactNode }) {
     try {
       const inCooldown = await isWelcomeMessageInCooldown(phone);
       if (!inCooldown) {
-        console.log(`[verifyOtp] Sending welcome template to ${phone} (server-side cooldown check passed)...`);
+        console.log(`[verifyOtp] Sending welcome template to ${maskPhoneForLog(phone)} (server-side cooldown check passed)...`);
         const sendRes = await sendWelcomeTemplate(phone);
-        console.log(`[verifyOtp] Welcome template response:`, sendRes);
+        console.log(`[verifyOtp] Welcome template dispatch completed: success=${Boolean(sendRes?.success)}`);
       } else {
-        console.log(`[verifyOtp] Welcome message cooldown active (< 24h) for ${phone}, skipping duplicate.`);
+        console.log(`[verifyOtp] Welcome message cooldown active (< 24h) for ${maskPhoneForLog(phone)}, skipping duplicate.`);
       }
     } catch (err) {
       console.error('Failed to dispatch welcome WhatsApp message:', err);

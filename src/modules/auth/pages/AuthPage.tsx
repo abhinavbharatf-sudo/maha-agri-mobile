@@ -20,6 +20,7 @@ import { ForgotPasswordModal } from '../components/ForgotPasswordModal';
 import { SplashScreen } from '../components/SplashScreen';
 import type { MahaAgriRole } from '../types/auth.types';
 import { authService } from '../services/AuthService';
+import TurnstileWidget, { isTurnstileConfigured } from '../../../components/security/TurnstileWidget';
 
 export const AuthPage: React.FC = () => {
   const { session, user, roles, loading, login, switchRole } = useMahaAgriAuth();
@@ -30,6 +31,9 @@ export const AuthPage: React.FC = () => {
   const [authLoading, setAuthLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [forgotPasswordOpen, setForgotPasswordOpen] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+  const turnstileActive = isTurnstileConfigured();
 
   const from = (location.state as { from?: string })?.from ?? null;
 
@@ -92,6 +96,10 @@ export const AuthPage: React.FC = () => {
 
   const handleLoginSubmit = async (credentials: { mobile: string; password: string }) => {
     setErrorMessage(null);
+    if (turnstileActive && !turnstileToken) {
+      setErrorMessage('Please complete the security verification check before signing in.');
+      return;
+    }
     setAuthLoading(true);
 
     try {
@@ -101,6 +109,10 @@ export const AuthPage: React.FC = () => {
       if (!res.success || !res.data) {
         // Requirement 5: Generic Security Error Message (No internal detail leak)
         setErrorMessage('Invalid Employee ID or Password.');
+        if (turnstileActive) {
+          setTurnstileToken('');
+          setTurnstileResetKey((k) => k + 1);
+        }
         return;
       }
 
@@ -196,12 +208,23 @@ export const AuthPage: React.FC = () => {
 
           {/* Mode Switcher */}
           {mode === 'LOGIN' && (
-            <LoginForm
-              onSubmit={handleLoginSubmit}
-              onForgotPasswordClick={() => setForgotPasswordOpen(true)}
-              loading={authLoading}
-              errorMessage={errorMessage}
-            />
+            <>
+              <LoginForm
+                onSubmit={handleLoginSubmit}
+                onForgotPasswordClick={() => setForgotPasswordOpen(true)}
+                loading={authLoading}
+                errorMessage={errorMessage}
+              />
+              {turnstileActive && (
+                <div className="mt-3">
+                  <TurnstileWidget
+                    action="staff_login"
+                    onTokenChange={setTurnstileToken}
+                    resetKey={turnstileResetKey}
+                  />
+                </div>
+              )}
+            </>
           )}
 
           {mode === 'MULTI_ROLE' && (

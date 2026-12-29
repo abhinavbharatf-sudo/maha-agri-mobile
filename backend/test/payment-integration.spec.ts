@@ -27,6 +27,8 @@ describe('PaymentGatewayService Enterprise Test Suite', () => {
     process.env.CASHFREE_SECRET_KEY = TEST_SECRET;
     process.env.CASHFREE_ENVIRONMENT = 'SANDBOX';
     process.env.EDP_TRAINING_FEE_INR = '2068';
+    process.env.RAZORPAY_KEY_ID = 'rzp_test_mock_key_999';
+    process.env.RAZORPAY_KEY_SECRET = 'rzp_test_mock_secret_999';
 
     razorpayAdapter = new RazorpayPaymentAdapter();
     cashfreeAdapter = new CashfreePaymentAdapter();
@@ -135,17 +137,38 @@ describe('PaymentGatewayService Enterprise Test Suite', () => {
     });
 
     it('should verify Razorpay payment signature successfully', async () => {
-      const orderRes = await paymentService.createOrder({ amount: 500, receipt: 'rcpt_soil_001' });
+      const orderRes = await paymentService.createOrder({
+        amount: 500,
+        receipt: 'rcpt_soil_001',
+        customerName: 'Soil Test Candidate',
+        customerPhone: '9876543210',
+      });
       const orderId = orderRes.data.orderId;
+
+      const paymentId = 'pay_rzp_999';
+      const validSignature = crypto
+        .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET!)
+        .update(`${orderId}|${paymentId}`)
+        .digest('hex');
 
       const verifyRes = await paymentService.verifyPayment({
         orderId,
-        paymentId: 'pay_rzp_999',
-        signature: 'sig_test_valid',
+        paymentId,
+        signature: validSignature,
       });
 
       expect(verifyRes.success).toBe(true);
       expect(verifyRes.data.status).toBe('PAID');
+    });
+
+    it('should reject forged sig_test signatures in Razorpay adapter', async () => {
+      await expect(
+        razorpayAdapter.verifyPaymentSignature({
+          orderId: 'order_rzp_1',
+          paymentId: 'pay_rzp_1',
+          signature: 'sig_test_valid',
+        }),
+      ).resolves.toBe(false);
     });
 
     it('should prevent duplicate order creation using Idempotency Key', async () => {

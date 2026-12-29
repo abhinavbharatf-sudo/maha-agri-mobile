@@ -406,15 +406,18 @@ export default function Apply() {
     // Set authoritative status based on whether fee payment is required
     await updateApplicationStatus(data.id, targetStatus);
 
-    // WhatsApp Notification: Dispatch application confirmation ONLY for free jobs upon direct submission
-    // For paid jobs, WhatsApp confirmation is sent upon payment completion in /candidate/payments
-    if (isFreeJob && candidate.mobile) {
+    // WhatsApp Notification: Dispatch application confirmation (`01_mode_ab_application_receive`) with Application ID + Event Type idempotency
+    if (candidate.mobile) {
       try {
         await sendApplicationSubmittedTemplate(
           candidate.mobile,
           candidate.full_name || 'Candidate',
           job.title,
           data.application_number,
+          job.department || 'MAHA-AGRI',
+          undefined,
+          `01_mode_ab_application_receive:${data.id}`,
+          data.id,
         );
       } catch (notifErr) {
         console.error('[Apply] Failed to dispatch application submitted WhatsApp message:', notifErr);

@@ -2,13 +2,13 @@ import { useState, useEffect, useMemo, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import {
   FileText, ArrowRight, Search, Building2, MapPin, Calendar, CreditCard,
-  CheckCircle2, Clock, AlertCircle, Sparkles, ExternalLink, RefreshCw
+  CheckCircle2, Clock, Sparkles, ExternalLink, RefreshCw
 } from 'lucide-react';
 import { useCandidateAuth } from '../lib/CandidateAuthContext';
-import { getMyApplications } from '../lib/api';
-import type { RmsApplicationWithDetails, ApplicationStatus } from '../lib/types';
+import { getMyApplications, getMyPayments } from '../lib/api';
+import type { RmsApplicationWithDetails, ApplicationStatus, RmsPayment } from '../lib/types';
 import ApplicationStatusBadge from '../components/ApplicationStatusBadge';
-import { APPLICATION_STATUS_CONFIG } from '../lib/constants';
+import { evaluateApplicationRecruitmentJourney } from '../lib/recruitmentLifecycle';
 
 interface StatusFilterOption {
   value: ApplicationStatus | 'all';
@@ -19,8 +19,11 @@ const STATUS_FILTERS: StatusFilterOption[] = [
   { value: 'all', label: 'All' },
   { value: 'draft', label: 'Drafts' },
   { value: 'payment_pending', label: 'Payment Pending' },
+  { value: 'payment_failed', label: 'Payment Failed' },
   { value: 'submitted', label: 'Submitted' },
+  { value: 'under_review', label: 'Under Review / On Hold' },
   { value: 'interview_scheduled', label: 'Interview' },
+  { value: 'no_show', label: 'No-Show' },
   { value: 'selected', label: 'Selected' },
   { value: 'completed', label: 'Joined' },
   { value: 'rejected', label: 'Not Selected' },
@@ -29,6 +32,7 @@ const STATUS_FILTERS: StatusFilterOption[] = [
 export default function MyApplications() {
   const { profile, verifiedMobile, user, refreshProfile } = useCandidateAuth();
   const [apps, setApps] = useState<RmsApplicationWithDetails[]>([]);
+  const [payments, setPayments] = useState<RmsPayment[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<ApplicationStatus | 'all'>('all');
@@ -67,9 +71,15 @@ export default function MyApplications() {
 
     if (effectiveCandidateId) {
       try {
-        const res = await getMyApplications(effectiveCandidateId);
+        const [res, payRes] = await Promise.all([
+          getMyApplications(effectiveCandidateId),
+          getMyPayments(effectiveCandidateId),
+        ]);
         if (Array.isArray(res.data)) {
           fetchedApps = res.data;
+        }
+        if (Array.isArray(payRes.data)) {
+          setPayments(payRes.data);
         }
       } catch (err) {
         console.warn('[MyApplications] Remote fetch error, falling back to local store:', err);
@@ -187,6 +197,16 @@ export default function MyApplications() {
 
   return (
     <div className="space-y-5">
+      {/* ── Back to Dashboard Navigation ────────────────────────────────────── */}
+      <div className="flex items-center justify-between pb-1">
+        <Link
+          to="/candidate/dashboard"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-800 transition-all duration-200 hover:-translate-x-0.5 group"
+        >
+          <span className="transition-transform duration-200 group-hover:-translate-x-1">←</span> Back to Dashboard
+        </Link>
+      </div>
+
       {/* ── Flash Message / Success Notification ────────────────────────────── */}
       {flashMessage && (
         <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 text-xs sm:text-sm font-semibold flex items-center justify-between gap-3 shadow-xs animate-in fade-in">
@@ -313,9 +333,23 @@ export default function MyApplications() {
         <div className="space-y-4">
           {filtered.map(app => {
             const isDraft = app.status === 'draft';
-            const isPaymentPending = app.status === 'payment_pending';
+            const appPayments = payments.filter(
+              p => p.application_id === app.id && (!p.payment_type || p.payment_type === 'application_fee')
+            );
+            const primaryPayment =
+              appPayments.find(p => p.status === 'success' || p.status === 'waived') ||
+              appPayments.find(p => p.status === 'initiated') ||
+              appPayments[0] ||
+              null;
+            const journey = !isDraft
+              ? evaluateApplicationRecruitmentJourney({ application: app, payments: appPayments })
+              : null;
+            const stage2 = journey?.stages.find(s => s.id === 'application_payment');
+            const stage4 = journey?.stages.find(s => s.id === 'selection_result');
+            const isPaymentPending = app.status === 'payment_pending' || app.status === 'payment_failed';
             const feeAmount = Number(app.job_posting?.application_fee_amount ?? 0);
-            const hasFee = feeAmount > 0;
+            const settledFeeAmount = Number(primaryPayment?.amount ?? feeAmount);
+            const isFeeWaived = Boolean(app.fee_exempted) || primaryPayment?.status === 'waived';
             const draftProgress =
               (app.application_data as any)?.draft_progress_label ||
               ((app.application_data as any)?.last_active_step ? `Step: ${(app.application_data as any).last_active_step}` : null);
@@ -374,19 +408,29 @@ export default function MyApplications() {
                         </span>
                       </span>
 
-                      {/* Payment Status Chip (if applicable) */}
-                      {hasFee && (
-                        <span className="inline-flex items-center gap-1 text-xs">
-                          <CreditCard className="w-3.5 h-3.5 text-slate-400" />
-                          {isPaymentPending ? (
-                            <span className="text-amber-700 font-semibold">Fee ₹{feeAmount} Pending</span>
-                          ) : !isDraft ? (
-                            <span className="text-emerald-700 font-semibold">Fee ₹{feeAmount} Paid</span>
-                          ) : (
-                            <span className="text-slate-500">Fee: ₹{feeAmount}</span>
-                          )}
-                        </span>
-                      )}
+                      {/* Explicit Payment & Fee Exemption Chip */}
+                      <span className="inline-flex items-center gap-1.5 text-xs flex-wrap">
+                        <CreditCard className="w-3.5 h-3.5 text-slate-400" />
+                        {isFeeWaived ? (
+                          <span className="text-purple-700 font-semibold">Application Fee Waived</span>
+                        ) : primaryPayment?.status === 'success' ? (
+                          <span className="text-emerald-700 font-semibold">
+                            Payment Successful (₹{settledFeeAmount})
+                            {primaryPayment.gateway_payment_id ? ` · Ref: ${primaryPayment.gateway_payment_id}` : ''}
+                            {primaryPayment.completed_at
+                              ? ` · ${new Date(primaryPayment.completed_at).toLocaleDateString('en-IN')}`
+                              : ''}
+                          </span>
+                        ) : primaryPayment?.status === 'initiated' ? (
+                          <span className="text-amber-700 font-semibold">Verification Pending (₹{settledFeeAmount})</span>
+                        ) : primaryPayment?.status === 'failed' || app.status === 'payment_failed' ? (
+                          <span className="text-rose-700 font-semibold">Payment Failed (₹{settledFeeAmount})</span>
+                        ) : feeAmount <= 0 || app.application_type_snapshot === 'free' ? (
+                          <span className="text-emerald-700 font-semibold">No Application Fee</span>
+                        ) : (
+                          <span className="text-amber-700 font-semibold">Payment Pending (₹{feeAmount})</span>
+                        )}
+                      </span>
                     </div>
                   </div>
 
@@ -407,33 +451,44 @@ export default function MyApplications() {
                   </div>
                 )}
 
-                {/* Status Stepper Tracker (for active/submitted applications) */}
-                {!isDraft && (
+                {/* Dynamic Lifecycle Stepper Tracker (for submitted applications) */}
+                {!isDraft && journey && (
                   <div className="space-y-1.5 pt-1">
                     <div className="flex items-center gap-1">
-                      {Object.entries(APPLICATION_STATUS_CONFIG)
-                        .filter(([, v]) => v.step > 0 && v.step <= 10)
-                        .sort(([, a], [, b]) => a.step - b.step)
-                        .slice(0, 8)
-                        .map(([key, cfg]) => {
-                          const currentStep = APPLICATION_STATUS_CONFIG[app.status]?.step ?? 0;
-                          const isDone = cfg.step <= currentStep;
-                          return (
-                            <div
-                              key={key}
-                              className={`flex-1 h-1.5 rounded-full transition-all ${
-                                isDone ? 'bg-[#0b69a3]' : 'bg-slate-200'
-                              }`}
-                              title={cfg.label}
-                            />
-                          );
-                        })}
+                      {journey.stages.map(st => {
+                        const isDone = st.state === 'completed' || st.state === 'not_applicable';
+                        const isHalted = st.state === 'rejected';
+                        const isHold = st.state === 'on_hold';
+                        const isAct = st.state === 'action_required' || st.state === 'in_progress';
+                        return (
+                          <div
+                            key={st.id}
+                            className={`flex-1 h-1.5 rounded-full transition-all ${
+                              isHalted ? 'bg-rose-500' :
+                              isHold ? 'bg-amber-500' :
+                              isDone ? 'bg-emerald-600' :
+                              isAct ? 'bg-[#0b69a3]' :
+                              'bg-slate-200'
+                            }`}
+                            title={`${st.title}: ${st.statusBadge}`}
+                          />
+                        );
+                      })}
                     </div>
-                    <div className="flex items-center justify-between text-[11px] text-slate-500 font-medium">
-                      <span>Submitted</span>
-                      <span>Review &amp; Verification</span>
-                      <span>Interview</span>
-                      <span>Final Outcome</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 font-medium">
+                      <span>1. Submitted</span>
+                      <span>2. Fee: {stage2?.statusBadge || 'No Application Fee'}</span>
+                      <span>
+                        3. {journey.effectiveWorkflowMode === 'direct_interview' ? 'Direct Interview Booking' : 'Application Screening & Invite'}
+                      </span>
+                      <span>
+                        Current:{' '}
+                        {journey.currentStageId === 'selection_result'
+                          ? stage4?.statusBadge === 'Further Evaluation Required'
+                            ? 'Further Evaluation Required'
+                            : 'Final Evaluation & Selection'
+                          : journey.currentStageTitle}
+                      </span>
                     </div>
                   </div>
                 )}
